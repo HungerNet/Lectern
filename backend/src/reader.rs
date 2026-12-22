@@ -68,22 +68,30 @@ impl<R: AsyncBufRead + Unpin> LineReader<R> {
         if !read_any {
             return Ok(None);
         }
-        if bytes.last() == Some(&b'\r') {
-            bytes.pop();
-        }
-
-        let mut text = String::from_utf8_lossy(&bytes).into_owned();
-        if cut {
-            text.push('…');
-        }
         self.number += 1;
 
         Ok(Some(Line {
             number: self.number,
-            text,
+            text: decode(&bytes, cut),
             complete,
         }))
     }
+}
+
+fn decode(bytes: &[u8], cut: bool) -> String {
+    let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
+    let mut text = String::from_utf8_lossy(bytes).into_owned();
+    if cut {
+        text.push('…');
+    }
+
+    text
+}
+
+/// The text that a `LineReader` returns for a line.
+pub fn line_text(line: &[u8]) -> String {
+    let shown = &line[..line.len().min(MAX_LINE_BYTES)];
+    decode(shown, shown.len() < line.len())
 }
 
 /// Which part of a log to return when it is too big to send whole.

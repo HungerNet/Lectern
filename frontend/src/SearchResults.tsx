@@ -3,13 +3,14 @@ import { type MouseEvent as ReactMouseEvent, type RefObject, useLayoutEffect, us
 import Button from '@/elements/buttons/Button.tsx';
 import EmptyState from '@/elements/feedback/EmptyState.tsx';
 import ErrorState from '@/elements/feedback/ErrorState.tsx';
-import type { LogFile } from './lib/types.ts';
+import type { Entry, LogFile } from './lib/types.ts';
+import type { Change } from './useLineMenu.ts';
 import { fullLabel } from './lib/labels.ts';
 import LogRow, { type RowActions } from './LogRow.tsx';
 import translations from './translations.ts';
 import { type LogSearch, MAX_RESULTS } from './useLogSearch.ts';
 
-interface Props extends Omit<RowActions, 'onLine' | 'linkOf'> {
+interface Props extends Omit<RowActions, 'onLine' | 'linkOf' | 'selection' | 'inUse' | 'onChange'> {
   search: LogSearch;
   files: LogFile[];
   /** How many logs are searched because they are selected, or 0 to search all of them. */
@@ -23,6 +24,9 @@ interface Props extends Omit<RowActions, 'onLine' | 'linkOf'> {
   onClear: () => void;
   linkOf: (file: string, line: number) => string;
   onMenu: (event: ReactMouseEvent, file: LogFile) => void;
+  /** Whether the server is writing to a log. */
+  isInUse: (file: LogFile) => boolean;
+  onChange: (change: Change, entries: Entry[], file: string) => void;
 }
 
 /** What was found in all logs, grouped by log. */
@@ -38,6 +42,8 @@ export default function SearchResults({
   onClear,
   linkOf,
   onMenu,
+  isInUse,
+  onChange,
   ...actions
 }: Props) {
   const { t, tItem } = translations.useTranslations();
@@ -119,6 +125,8 @@ export default function SearchResults({
                     expanded={toggled.has(key)}
                     onLine={(line) => onOpen(result.file, line)}
                     linkOf={(line) => linkOf(result.file, line)}
+                    inUse={!!file && isInUse(file)}
+                    onChange={(change, entries) => onChange(change, entries, result.file)}
                     onToggle={() =>
                       setToggled((toggled) => {
                         const next = new Set(toggled);

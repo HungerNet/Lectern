@@ -5,6 +5,7 @@ import { timeRange, toText } from '../frontend/src/lib/entry.ts';
 import { compileQuery, filterEntries, findInTrace, summarize, validFilter } from '../frontend/src/lib/filter.ts';
 import { groupFiles } from '../frontend/src/lib/groups.ts';
 import { findProblems, toQuery } from '../frontend/src/lib/problems.ts';
+import { countLines, hideEscapes, isBlock, isTooMuch, linesBetween, showEscapes, toRefs } from '../frontend/src/lib/lines.ts';
 import { addRange, toggle, toggleGroup } from '../frontend/src/lib/selection.ts';
 import { highlight, markPlayer, parseColors } from '../frontend/src/lib/text.ts';
 import { EMPTY_FILTER, type Entry, type LogFile } from '../frontend/src/lib/types.ts';
@@ -244,4 +245,33 @@ test('selects logs like files', () => {
   assert.deepEqual(addRange(['a'], list, 'a', 'deleted'), ['a']);
   assert.deepEqual(toggleGroup(['a', 'b'], ['b', 'c']), ['a', 'b', 'c']);
   assert.deepEqual(toggleGroup(['a', 'b', 'c'], ['b', 'c']), ['a']);
+});
+
+test('describes lines so that the backend can find and check them', () => {
+  const entries = [
+    { line: 4, time: '12:00:00', message: 'Oops', trace: ['java.lang.Error', '\tat a.b(C.java:1)'] },
+    { line: 7, message: 'no time' },
+    { line: 9, time: '12:00:02', message: 'later' },
+  ];
+
+  assert.deepEqual(toRefs(entries), [
+    { line: 4, count: 3, text: '12:00:00 Oops\njava.lang.Error\n\tat a.b(C.java:1)' },
+    { line: 7, count: 1, text: ' no time' },
+    { line: 9, count: 1, text: '12:00:02 later' },
+  ]);
+  assert.equal(countLines(entries), 5);
+  assert.equal(isBlock(entries.slice(0, 2)), true);
+  assert.equal(isBlock(entries), false);
+  assert.deepEqual(linesBetween(entries, 9, 5), [7, 9]);
+  assert.equal(isTooMuch(entries), false);
+  assert.equal(isTooMuch([{ line: 1, message: 'x'.repeat(2_000_000) }]), true);
+});
+
+test('shows the invisible start of color codes while editing', () => {
+  const raw = '\x1b[31mred\x1b[0m';
+
+  assert.equal(showEscapes(raw), '␛[31mred␛[0m');
+  assert.equal(hideEscapes(showEscapes(raw), raw), raw);
+  // A log that already has this character must keep it.
+  assert.equal(hideEscapes(showEscapes('a ␛ b'), 'a ␛ b'), 'a ␛ b');
 });

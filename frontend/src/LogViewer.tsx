@@ -1,16 +1,33 @@
-import type { RefObject } from 'react';
+import type { MouseEvent as ReactMouseEvent, RefObject } from 'react';
 import { faArrowDown } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import classNames from 'classnames';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Button from '@/elements/buttons/Button.tsx';
+import { matchesShortcut } from '@/plugins/quick-actions/useKeyboardShortcuts.ts';
 import type { Entry } from './lib/types.ts';
+import type { LineSelection } from './useLineSelection.ts';
 import LogRow, { type RowActions } from './LogRow.tsx';
 import translations from './translations.ts';
+import { useEdgeScroll } from './useEdgeScroll.ts';
 
 const AT_END_DISTANCE = 40;
 
+/** Whether a part of the marked text is in this element, not only the start or the end of it. */
+function isMarked(range: Range, element: Element): boolean {
+  if (!range.intersectsNode(element)) return false;
+  const part = document.createRange();
+  part.selectNodeContents(element);
+  if (range.compareBoundaryPoints(Range.START_TO_START, part) > 0)
+    part.setStart(range.startContainer, range.startOffset);
+  if (range.compareBoundaryPoints(Range.END_TO_END, part) < 0) part.setEnd(range.endContainer, range.endOffset);
+
+  return part.toString().trim() !== '';
+}
+
 interface Props extends RowActions {
+  selection: LineSelection;
   entries: Entry[];
   pattern?: RegExp | null;
   wrap: boolean;
@@ -37,6 +54,7 @@ export default function LogViewer({
   target,
   place,
   currentPlace,
+  selection,
   ...actions
 }: Props) {
   'use no memo';
@@ -47,6 +65,8 @@ export default function LogViewer({
   const lastTop = useRef(0);
   const clicked = useRef<number | null>(null);
   const isHeld = useRef(false);
+  const dragged = useRef(false);
+  const edgeScroll = useEdgeScroll(viewport);
   const [isAtEnd, setIsAtEnd] = useState(atEnd.current);
   const [seenLine, setSeenLine] = useState(entries.at(-1)?.line ?? 0);
   const [toggled, setToggled] = useState<ReadonlySet<number>>(new Set());
@@ -162,6 +182,67 @@ export default function LogViewer({
     });
   };
 
+  const lineAt = (target: EventTarget) =>
+    Number((target as Element).closest<HTMLElement>('[data-line]')?.dataset.line ?? 0);
+
+  /** Selects lines by dragging over them from a line number, or with the keys that select files. */
+  const onMouseDown = (event: ReactMouseEvent) => {
+    dragged.current = false;
+    if (event.button !== 0 || !(event.target as Element).closest('.lectern-line')) return;
+    const start = lineAt(event.target);
+    const hasKey = event.shiftKey || event.ctrlKey || event.metaKey;
+
+    // Keeps the browser from marking text, but not the shortcuts from reaching the log.
+    event.preventDefault();
+    viewport.current?.focus({ preventScroll: true });
+
+    const onOver = ({ target }: MouseEvent) => {
+      const line = lineAt(target as Element);
+      if (!line || (line === start && !dragged.current)) return;
+      if (!dragged.current) {
+        dragged.current = true;
+        if (hasKey) selection.toggle(start);
+        else selection.startAt(start);
+        edgeScroll.start(event);
+      }
+      selection.extendTo(line);
+    };
+    const onUp = () => {
+      edgeScroll.end();
+      viewport.current?.removeEventListener('mouseover', onOver);
+      window.removeEventListener('mouseup', onUp);
+    };
+    viewport.current?.addEventListener('mouseover', onOver);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const onClickCapture = (event: ReactMouseEvent) => {
+    const line = lineAt(event.target);
+    const isNumber = (event.target as Element).closest('.lectern-line') !== null;
+    if (!line || !(isNumber || selection.picking)) return;
+    const isToggling = event.ctrlKey || event.metaKey || selection.picking;
+    if (!dragged.current && !event.shiftKey && !isToggling) return selection.startAt(line);
+
+    event.preventDefault();
+    event.stopPropagation();
+    // A drag that ends where it began is a click as well.
+    if (dragged.current) return;
+    if (event.shiftKey) selection.extendTo(line);
+    else selection.toggle(line);
+  };
+
+  const markedEntries = () => {
+    const selection = window.getSelection();
+    if (!selection?.rangeCount || selection.isCollapsed) return [];
+    const range = selection.getRangeAt(0);
+    const rows = [...(viewport.current?.querySelectorAll<HTMLElement>('[data-line]') ?? [])];
+    // Marking a whole line ends in front of the next one, where only its number and time would count.
+    const marked = rows.filter((row) => isMarked(range, row.querySelector('.lectern-body') ?? row));
+    const lines = new Set(marked.map((row) => Number(row.dataset.line)));
+
+    return entries.filter((entry) => lines.has(entry.line));
+  };
+
   const items = virtualizer.getVirtualItems();
   const lineDigits = String(lastLine).length;
 
@@ -169,8 +250,16 @@ export default function LogViewer({
     <div className='lectern-viewer'>
       <div
         ref={viewport}
-        className='lectern-scroll'
+        className={classNames('lectern-scroll', selection.picking && 'lectern-picking')}
         onScroll={onScroll}
+        onMouseDown={onMouseDown}
+        onClickCapture={onClickCapture}
+        onKeyDown={(event) => {
+          if (!matchesShortcut(event.nativeEvent, 'files.selectAll')) return;
+          event.preventDefault();
+          event.nativeEvent.stopImmediatePropagation();
+          selection.selectAll();
+        }}
         onContextMenu={(event) => event.defaultPrevented && hold()}
         tabIndex={0}
         role='log'
@@ -187,12 +276,16 @@ export default function LogViewer({
                 <div key={item.key} data-index={item.index} ref={virtualizer.measureElement}>
                   <LogRow
                     {...actions}
+                    selection={selection}
+                    markedEntries={markedEntries}
                     entry={entry}
                     pattern={pattern}
                     wrap={wrap}
                     filtered={filtered}
                     expanded={toggled.has(entry.line)}
                     selected={
+                      // Would look like one more selected line.
+                      selection.entries.length === 0 &&
                       target !== null &&
                       entry.line <= target &&
                       (entries[item.index + 1]?.line ?? Infinity) > target &&

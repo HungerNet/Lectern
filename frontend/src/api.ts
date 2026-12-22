@@ -1,4 +1,5 @@
 import { axiosInstance } from '@/api/axios.ts';
+import type { LineRange, LineRef } from './lib/lines.ts';
 import type { Cursor, Entry, Filter, LogFile } from './lib/types.ts';
 
 export const PACKAGE_NAME = 'dev.hungernet.lectern';
@@ -7,7 +8,7 @@ const url = (server: string, path: string) => `/api/client/servers/${server}/lec
 
 /** Where the list of logs is cached. */
 export const filesKey = (server: string) => ['server', server, 'lectern', 'files'];
-/** Which deletions the keyboard shortcut of the panel undoes on this page. */
+/** Which changes the keyboard shortcut of the panel undoes on this page. */
 export const undoScope = (server: string) => `server:${server}:logs`;
 
 export async function getFiles(server: string): Promise<LogFile[]> {
@@ -120,6 +121,34 @@ export async function restoreLogs(server: string, entries: string[]): Promise<nu
 
   return restored;
 }
+
+export interface RawLines {
+  /** The lines as they are in the file, with their color codes. */
+  text: string;
+  /** Proves to the backend that a change is about these lines. */
+  check: string;
+  /** Whether an address in them is hidden from this user. */
+  hidden: boolean;
+}
+
+export async function getLines(server: string, file: string, lines: LineRef[], signal: AbortSignal) {
+  const { data } = await axiosInstance.post<RawLines>(url(server, 'lines'), { file, lines }, { signal });
+  return data;
+}
+
+/** Replaces lines, or deletes them without a `text`. Returns what `undoChange` needs to undo it. */
+export async function changeLines(
+  server: string,
+  file: string,
+  lines: LineRange[],
+  check: string,
+  text: string | null,
+): Promise<string | null> {
+  const { data } = await axiosInstance.post<{ undo: string | null }>(url(server, 'edit'), { file, lines, check, text });
+  return data.undo;
+}
+
+export const undoChange = (server: string, undo: string) => axiosInstance.post(url(server, 'undo-edit'), { undo });
 
 export interface Settings {
   included_eggs: string[];

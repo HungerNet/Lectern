@@ -21,9 +21,11 @@ export interface LogSearch {
   /** Whether there is anything to search for. */
   active: boolean;
   stop: () => void;
+  /** Searches one log again after it was changed, and leaves the other results in place. */
+  refresh: (file: string) => void;
 }
 
-type SearchState = Omit<LogSearch, 'active' | 'stop'>;
+type SearchState = Omit<LogSearch, 'active' | 'stop' | 'refresh'>;
 
 const IDLE: SearchState = { results: [], incomplete: [], done: 0, total: 0, running: false, error: null };
 
@@ -95,5 +97,26 @@ export function useLogSearch(
     // The file list refreshes on its own, which should not restart a search.
   }, [key, enabled, active, stopped === key, files.length > 0]);
 
-  return { ...state, active, stop: () => setStopped(key) };
+  const refresh = (file: string) => {
+    if (finished.current.key !== key) {
+      // Other results are out of date as well, so going back to them has to search again.
+      finished.current.at = 0;
+      return;
+    }
+
+    searchFiles(server, [file], filter, new AbortController().signal)
+      .then(([changed]) => {
+        if (finished.current.key !== key) return;
+        setState((state) => ({
+          ...state,
+          results: state.results
+            .map((result) => (result.file === file ? changed : result))
+            .filter((result) => result.total > 0),
+        }));
+      })
+      // Results that are out of date only lead to the message that the log has changed.
+      .catch(() => {});
+  };
+
+  return { ...state, active, stop: () => setStopped(key), refresh };
 }

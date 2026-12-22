@@ -1,6 +1,7 @@
 use crate::{
-    LecternSettings, PACKAGE_NAME, PERMISSION_DELETE, PERMISSION_DOWNLOAD, PERMISSION_READ,
-    PERMISSION_READ_IPS, archive,
+    LecternSettings, PACKAGE_NAME, PERMISSION_DELETE, PERMISSION_DOWNLOAD, PERMISSION_EDIT,
+    PERMISSION_READ, PERMISSION_READ_IPS, archive,
+    edit::{self, LineRange, Undo},
     files::{DIRECTORIES, LogKind, LogPath},
     is_available, mask,
     parser::{self, Assembler, Entry},
@@ -25,15 +26,18 @@ use shared::{
     response::{ApiResponse, ApiResponseResult},
 };
 use std::{
+    borrow::Cow,
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
+    io::Write,
+    ops::Range,
     sync::LazyLock,
     time::{Duration, Instant},
 };
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 use tokio_util::io::{ReaderStream, StreamReader, SyncIoBridge};
 use utoipa_axum::router::OpenApiRouter;
-use wings_api::client::{ApiHttpError, WingsClient};
+use wings_api::client::{ApiHttpError, AsyncRequestReader, WingsClient};
 
 /// The most log text sent at once. Anything bigger is cut to its end, or to the lines around the
 /// requested one.
@@ -54,6 +58,17 @@ const MAX_SELECTED: usize = 1_000;
 /// Bounds how many archives are packed at once across the whole panel.
 static ARCHIVE_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
+/// The largest log whose lines can be changed, because all of it is held in memory.
+const MAX_EDIT_BYTES: usize = 64 * 1024 * 1024;
+/// The most text that is changed at once, old and new.
+const MAX_CHANGE_BYTES: usize = 1024 * 1024;
+const MAX_CHANGED_RANGES: usize = 10_000;
+/// How long a node may take to read or write a log that is changed.
+const EDIT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Bounds how many logs are held in memory to change them across the whole panel.
+static EDIT_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
 /// Bounds how many logs are searched or opened for their start at once across the whole panel.
 static SEARCH_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
@@ -67,6 +82,9 @@ pub fn server_router(router: OpenApiRouter<State>) -> OpenApiRouter<State> {
         .route("/lectern/download", get(download_file).post(download_files))
         .route("/lectern/delete", post(delete_files))
         .route("/lectern/restore", post(restore_files))
+        .route("/lectern/lines", post(read_lines))
+        .route("/lectern/edit", post(edit_lines))
+        .route("/lectern/undo-edit", post(undo_edit))
 }
 
 pub fn admin_router(router: OpenApiRouter<State>) -> OpenApiRouter<State> {
@@ -173,10 +191,131 @@ impl LogAccess {
     fn assembler(&self, log: &LogPath) -> Assembler {
         Assembler::new(log.kind == LogKind::Crash, self.mask_addresses)
     }
+
+    /// The server goes on writing where it was, whatever happens to its log meanwhile.
+    async fn check_not_in_use(&self, logs: &[LogPath]) -> Result<(), ApiResponse> {
+        if !logs.iter().any(LogPath::is_written_to) {
+            return Ok(());
+        }
+
+        let server = self
+            .client
+            .get_servers_server(self.server.uuid)
+            .await
+            .map_err(wings_error)?;
+        if !matches!(server.state, wings_api::ServerState::Offline) {
+            return Err(conflict("the server is writing to this log, stop it first"));
+        }
+
+        Ok(())
+    }
+
+    async fn read_whole(&self, log: &LogPath) -> Result<Vec<u8>, ApiResponse> {
+        let content = in_time(async {
+            // Also makes sure that this is a file and not a link to one.
+            self.size(log).await?;
+            let mut content = Vec::new();
+            self.open(log)
+                .await
+                .map_err(wings_error)?
+                .take(MAX_EDIT_BYTES as u64 + 1)
+                .read_to_end(&mut content)
+                .await
+                .map_err(anyhow::Error::from)?;
+            Ok(content)
+        })
+        .await?;
+        if content.len() > MAX_EDIT_BYTES {
+            return Err(too_large(
+                "this log is too large to change, the limit is 64 MiB",
+            ));
+        }
+
+        Ok(content)
+    }
+
+    async fn write(
+        &self,
+        log: &LogPath,
+        user: uuid::Uuid,
+        content: Vec<u8>,
+    ) -> Result<(), ApiResponse> {
+        // Wings decompresses logs when it reads them, but writes what it gets.
+        let content = if log.name.ends_with(".gz") {
+            tokio::task::spawn_blocking(move || {
+                let mut encoder =
+                    flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+                encoder.write_all(&content)?;
+                encoder.finish()
+            })
+            .await
+            .map_err(anyhow::Error::from)?
+            .map_err(anyhow::Error::from)?
+        } else {
+            content
+        };
+
+        in_time(async {
+            self.client
+                .post_servers_server_files_write(
+                    self.server.uuid,
+                    AsyncRequestReader::new(std::io::Cursor::new(content)),
+                    &wings_api::servers_server_files_write::post::Query {
+                        file: Some(log.path().into()),
+                        user: Some(user),
+                        ignored: self.server.subuser_ignored_files.clone(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(wings_error)?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Replaces the content of a log. Wings empties a log before it writes to it, so the old
+    /// content is put back if that fails.
+    async fn overwrite(
+        &self,
+        log: &LogPath,
+        user: uuid::Uuid,
+        old: Vec<u8>,
+        new: Vec<u8>,
+    ) -> Result<(), ApiResponse> {
+        let result = self.write(log, user, new).await;
+        if result.is_err() && self.write(log, user, old).await.is_err() {
+            tracing::error!(
+                server = %self.server.uuid,
+                file = log.path(),
+                "failed to change a log and to put its old content back"
+            );
+        }
+
+        result
+    }
+}
+
+/// Keeps a node that hangs from blocking all other changes.
+async fn in_time<T>(work: impl Future<Output = Result<T, ApiResponse>>) -> Result<T, ApiResponse> {
+    tokio::time::timeout(EDIT_TIMEOUT, work)
+        .await
+        .unwrap_or_else(|_| {
+            Err(ApiResponse::error("the node took too long to answer")
+                .with_status(StatusCode::GATEWAY_TIMEOUT))
+        })
 }
 
 fn not_found(message: &str) -> ApiResponse {
     ApiResponse::error(message).with_status(StatusCode::NOT_FOUND)
+}
+
+fn conflict(message: &str) -> ApiResponse {
+    ApiResponse::error(message).with_status(StatusCode::CONFLICT)
+}
+
+fn too_large(message: &str) -> ApiResponse {
+    ApiResponse::error(message).with_status(StatusCode::PAYLOAD_TOO_LARGE)
 }
 
 fn wings_error(error: ApiHttpError) -> ApiResponse {
@@ -789,18 +928,7 @@ async fn delete_files(
     let mut access = LogAccess::new(&state, &permissions, server).await?;
     let logs = access.resolve_selected(&payload.files)?;
 
-    if logs.iter().any(LogPath::is_written_to) {
-        let server = access
-            .client
-            .get_servers_server(access.server.uuid)
-            .await
-            .map_err(wings_error)?;
-        if !matches!(server.state, wings_api::ServerState::Offline) {
-            return ApiResponse::error("the server is writing to this log, stop it first")
-                .with_status(StatusCode::CONFLICT)
-                .ok();
-        }
-    }
+    access.check_not_in_use(&logs).await?;
 
     let trash = !payload.permanent
         && access
@@ -951,6 +1079,330 @@ async fn restore_files(
             restored: restored.len(),
         })
         .ok()
+    })
+    .await?
+}
+
+const LOG_HAS_CHANGED: &str = "the log has changed, load it again";
+
+/// Finds the lines to change, which have to be few enough to show and to undo.
+fn find_changed(content: &[u8], ranges: &[LineRange]) -> Result<Vec<Range<usize>>, ApiResponse> {
+    let spans = edit::find_lines(content, ranges).ok_or_else(|| conflict(LOG_HAS_CHANGED))?;
+    if spans.iter().map(Range::len).sum::<usize>() > MAX_CHANGE_BYTES {
+        return Err(too_large(
+            "select less text, at most 1 MiB is changed at once",
+        ));
+    }
+
+    Ok(spans)
+}
+
+fn check_ranges(ranges: &[LineRange]) -> Result<(), ApiResponse> {
+    if ranges.is_empty() || ranges.len() > MAX_CHANGED_RANGES || !edit::is_sorted(ranges) {
+        return Err(ApiResponse::error(
+            "select between 1 and 10,000 parts of a log, in order",
+        ));
+    }
+
+    Ok(())
+}
+
+/// The text of some lines, as it is in the log.
+fn raw_lines<'a>(content: &'a [u8], spans: &[Range<usize>]) -> Vec<Cow<'a, str>> {
+    spans
+        .iter()
+        .flat_map(|span| edit::split_lines(&content[span.clone()]))
+        .map(String::from_utf8_lossy)
+        .collect()
+}
+
+/// A line without its addresses and colors, if it has an address to hide.
+fn hide_addresses(line: &str) -> Option<String> {
+    match mask::mask_addresses(&parser::strip_colors(line)) {
+        Cow::Owned(masked) => Some(masked),
+        Cow::Borrowed(_) => None,
+    }
+}
+
+#[derive(Deserialize)]
+struct PickedEntry {
+    #[serde(flatten)]
+    range: LineRange,
+    /// What the user sees of it.
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct LinesPayload {
+    file: String,
+    lines: Vec<PickedEntry>,
+}
+
+/// Reads the exact text of some lines to change them, if they are still what the user sees.
+async fn read_lines(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    shared::Payload(payload): shared::Payload<LinesPayload>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(PERMISSION_EDIT)?;
+    let mut access = LogAccess::new(&state, &permissions, server).await?;
+    let log = access.resolve(&payload.file)?;
+    let ranges: Vec<_> = payload.lines.iter().map(|entry| entry.range).collect();
+    check_ranges(&ranges)?;
+
+    let _permit = EDIT_PERMITS.acquire().await;
+    let content = access.read_whole(&log).await?;
+    let spans = find_changed(&content, &ranges)?;
+
+    let assembler = access.assembler(&log);
+    for (entry, span) in payload.lines.iter().zip(&spans) {
+        let shown: Vec<String> = content[span.clone()]
+            .split_inclusive(|byte| *byte == b'\n')
+            .zip(entry.range.line..)
+            .map(|(line, number)| {
+                let line = Line {
+                    number,
+                    text: reader::line_text(line.strip_suffix(b"\n").unwrap_or(line)),
+                    complete: true,
+                };
+                if number == entry.range.line {
+                    assembler.shown_head(&line)
+                } else {
+                    assembler.shown_trace(&line)
+                }
+            })
+            .collect();
+        if shown.join("\n") != entry.text {
+            return Err(conflict(LOG_HAS_CHANGED));
+        }
+    }
+
+    let mut lines = raw_lines(&content, &spans);
+    let check = Cursor::check(&lines.join("\n"));
+    let mut hidden = false;
+    if access.mask_addresses {
+        for line in &mut lines {
+            if let Some(masked) = hide_addresses(line) {
+                *line = masked.into();
+                hidden = true;
+            }
+        }
+    }
+
+    #[derive(Serialize)]
+    struct Response {
+        text: String,
+        /// Identifies the lines, to notice when they change before the user is done.
+        check: String,
+        /// Whether addresses were hidden, so the text is not what the log says.
+        hidden: bool,
+    }
+
+    ApiResponse::new_serialized(Response {
+        text: lines.join("\n"),
+        check,
+        hidden,
+    })
+    .ok()
+}
+
+/// Lets only one change to the logs of a server happen at a time.
+async fn lock_logs(
+    state: &State,
+    server: uuid::Uuid,
+) -> Result<shared::cache::CacheLock, ApiResponse> {
+    const HOLD_SECONDS: u64 = 5 * 60;
+    const WAIT_MILLISECONDS: u64 = 30_000;
+
+    state
+        .cache
+        .lock(
+            format!("lectern::edit::{server}"),
+            Some(HOLD_SECONDS),
+            Some(WAIT_MILLISECONDS),
+        )
+        .await
+        .map_err(|_| conflict("another change to these logs is still running, try again"))
+}
+
+/// Everything needed to undo a change. The client keeps it, encrypted because the old lines may
+/// hold addresses that are hidden from the user.
+#[derive(Deserialize, Serialize)]
+struct UndoToken {
+    purpose: String,
+    server: uuid::Uuid,
+    file: String,
+    lines: String,
+    undo: Undo,
+}
+
+impl UndoToken {
+    const PURPOSE: &str = "lectern-undo-edit";
+
+    async fn encrypt(&self, state: &State) -> Result<String, anyhow::Error> {
+        let mut data = serde_json::to_vec(self)?;
+        data.push(b'\n');
+        data.extend_from_slice(&self.undo.removed);
+
+        Ok(state.database.encrypt_base64(data).await?.into())
+    }
+
+    async fn decrypt(state: &State, token: String) -> Option<Self> {
+        let data = state.database.decrypt_base64_raw(token).await.ok()?;
+        let (header, removed) = data.split_at_checked(memchr::memchr(b'\n', &data)?)?;
+        let mut token: Self = serde_json::from_slice(header).ok()?;
+        token.undo.removed = removed[1..].to_vec();
+
+        (token.purpose == Self::PURPOSE).then_some(token)
+    }
+}
+
+#[derive(Deserialize)]
+struct EditPayload {
+    file: String,
+    lines: Vec<LineRange>,
+    check: String,
+    /// The new text of the lines, or `None` to delete them, which a request has to say.
+    #[serde(deserialize_with = "Option::deserialize")]
+    text: Option<String>,
+}
+
+async fn edit_lines(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    activity_logger: GetServerActivityLogger,
+    shared::Payload(payload): shared::Payload<EditPayload>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(PERMISSION_EDIT)?;
+    let mut access = LogAccess::new(&state, &permissions, server).await?;
+    let log = access.resolve(&payload.file)?;
+    check_ranges(&payload.lines)?;
+    let user = permissions.user_uuid();
+
+    #[derive(Serialize)]
+    struct Response {
+        /// Turns the change back, or `None` if nothing changed.
+        undo: Option<String>,
+    }
+
+    // A log must not stay empty because the user leaves while it is written.
+    tokio::spawn(async move {
+        let _lock = lock_logs(&state, access.server.uuid).await?;
+        let _permit = EDIT_PERMITS.acquire().await;
+        let content = access.read_whole(&log).await?;
+        in_time(access.check_not_in_use(std::slice::from_ref(&log))).await?;
+
+        let spans = find_changed(&content, &payload.lines)?;
+        let lines = raw_lines(&content, &spans);
+        if Cursor::check(&lines.join("\n")) != payload.check {
+            return Err(conflict(LOG_HAS_CHANGED));
+        }
+
+        let spans = edit::merge(spans);
+        let new = match &payload.text {
+            None => Vec::new(),
+            Some(text) => {
+                let [span] = spans.as_slice() else {
+                    return Err(ApiResponse::error(
+                        "only neighboring lines can be changed together",
+                    ));
+                };
+                if span.len() + text.len() > MAX_CHANGE_BYTES {
+                    return Err(too_large(
+                        "this is too much text, at most 1 MiB is changed at once",
+                    ));
+                }
+                if access.mask_addresses && lines.iter().any(|line| hide_addresses(line).is_some())
+                {
+                    return Err(ApiResponse::error(
+                        "these lines contain hidden IP addresses, so they can only be deleted",
+                    )
+                    .with_status(StatusCode::FORBIDDEN));
+                }
+
+                let new = edit::rewrite(&content[span.clone()], text);
+                if new == content[span.clone()] {
+                    return ApiResponse::new_serialized(Response { undo: None }).ok();
+                }
+                new
+            }
+        };
+        drop(lines);
+
+        let (changed, undo) = edit::replace(&content, &spans, &new);
+        let token = UndoToken {
+            purpose: UndoToken::PURPOSE.to_owned(),
+            server: access.server.uuid,
+            file: log.path(),
+            lines: edit::describe(&payload.lines),
+            undo,
+        };
+        let undo = token.encrypt(&state).await?;
+        access.overwrite(&log, user, content, changed).await?;
+
+        activity_logger
+            .log(
+                if payload.text.is_some() {
+                    "server:logs.edit-lines"
+                } else {
+                    "server:logs.delete-lines"
+                },
+                serde_json::json!({ "file": token.file, "lines": token.lines }),
+            )
+            .await;
+
+        ApiResponse::new_serialized(Response { undo: Some(undo) }).ok()
+    })
+    .await?
+}
+
+#[derive(Deserialize)]
+struct UndoEditPayload {
+    undo: String,
+}
+
+/// Puts back what a change removed, as long as nothing else happened to the log since.
+async fn undo_edit(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    activity_logger: GetServerActivityLogger,
+    shared::Payload(payload): shared::Payload<UndoEditPayload>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(PERMISSION_EDIT)?;
+    let mut access = LogAccess::new(&state, &permissions, server).await?;
+    let token = UndoToken::decrypt(&state, payload.undo)
+        .await
+        .filter(|token| token.server == access.server.uuid)
+        .ok_or_else(|| ApiResponse::error("this change cannot be undone"))?;
+    let log = access.resolve(&token.file)?;
+    let user = permissions.user_uuid();
+
+    #[derive(Serialize)]
+    struct Response {}
+
+    tokio::spawn(async move {
+        let _lock = lock_logs(&state, access.server.uuid).await?;
+        let _permit = EDIT_PERMITS.acquire().await;
+        let changed = access.read_whole(&log).await?;
+        in_time(access.check_not_in_use(std::slice::from_ref(&log))).await?;
+
+        let content = token
+            .undo
+            .revert(&changed)
+            .ok_or_else(|| conflict("the log has changed since, so this cannot be undone"))?;
+        access.overwrite(&log, user, changed, content).await?;
+
+        activity_logger
+            .log(
+                "server:logs.restore-lines",
+                serde_json::json!({ "file": token.file, "lines": token.lines }),
+            )
+            .await;
+
+        ApiResponse::new_serialized(Response {}).ok()
     })
     .await?
 }

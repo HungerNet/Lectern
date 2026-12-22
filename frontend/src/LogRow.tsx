@@ -1,37 +1,23 @@
-import type { MouseEvent as ReactMouseEvent } from 'react';
-import {
-  faArrowRight,
-  faChevronDown,
-  faChevronRight,
-  faCopy,
-  faLayerGroup,
-  faLink,
-  faMagnifyingGlass,
-  faUser,
-} from '@fortawesome/free-solid-svg-icons';
+import { faChevronDown, faChevronRight, faCopy, faEllipsis } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import classNames from 'classnames';
 import ActionIcon from '@/elements/buttons/ActionIcon.tsx';
 import Button from '@/elements/buttons/Button.tsx';
-import { type ContextMenuItem, useContextMenu } from '@/elements/overlays/ContextMenu.tsx';
 import { handleRawCopyToClipboard } from '@/lib/clipboard/copy.ts';
 import { redactConsoleLine } from '@/lib/network/redact.ts';
 import { useRedactAddresses } from '@/plugins/privacy/useRedactAddresses.ts';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import type { Entry } from './lib/types.ts';
+import type { LineSelection } from './useLineSelection.ts';
 import { EVENT_ICONS } from './icons.ts';
 import { CRASH_SECTION } from './lib/crash.ts';
 import { toText } from './lib/entry.ts';
 import { findInTrace } from './lib/filter.ts';
 import LogText from './LogText.tsx';
 import translations from './translations.ts';
-import { menuPosition } from './useLogMenu.ts';
+import { type Change, useLineMenu } from './useLineMenu.ts';
 
 const STACK_FRAME = /^\s+(?:at |\.\.\. \d+ more)/;
-
-/** Text that is longer than this is not worth searching for as a whole. */
-const MAX_SEARCHED_TEXT = 100;
-const MAX_MENU_TEXT = 24;
 
 /** What a click in a row does, the same in a log and in search results. */
 export interface RowActions {
@@ -43,6 +29,12 @@ export interface RowActions {
   onSearch: (text: string) => void;
   /** A complete link to a line. */
   linkOf: (line: number) => string;
+  /** Missing where lines cannot be selected. */
+  selection?: LineSelection;
+  /** Whether the server is writing to the log, which must not change then. */
+  inUse: boolean;
+  /** Asks to change or delete lines. */
+  onChange: (change: Change, entries: Entry[]) => void;
 }
 
 interface Props extends RowActions {
@@ -54,6 +46,8 @@ interface Props extends RowActions {
   /** Whether the lines around this one are not visible. */
   filtered: boolean;
   onToggle: (line: number) => void;
+  /** What is marked as text, if that is more than one entry. */
+  markedEntries?: () => Entry[];
 }
 
 export default function LogRow({
@@ -68,11 +62,14 @@ export default function LogRow({
   onSource,
   onSearch,
   linkOf,
+  selection,
+  inUse,
+  onChange,
   onToggle,
+  markedEntries,
 }: Props) {
   const { t, tItem } = translations.useTranslations();
   const { addToast } = useToast();
-  const { showMenu } = useContextMenu();
   // Hides addresses because the user chose so, not because of missing permissions.
   const [redact] = useRedactAddresses();
   const visible = (text: string) => (redact ? redactConsoleLine(text) : text);
@@ -84,84 +81,21 @@ export default function LogRow({
   const snippet = expanded ? undefined : findInTrace(entry, pattern);
   const copy = (text: string) => handleRawCopyToClipboard(text, addToast);
 
-  const onContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
-    // Holding a finger on a line selects text, and holding shift opens the menu of the browser.
-    if (event.shiftKey || (event.nativeEvent as PointerEvent).pointerType === 'touch') return;
-    event.preventDefault();
-
-    const selection = window.getSelection();
-    const isSelected = selection?.rangeCount && selection.getRangeAt(0).intersectsNode(event.currentTarget);
-    const text = isSelected ? selection.toString().trim() : '';
-    const canSearch = text !== '' && text.length <= MAX_SEARCHED_TEXT && !text.includes('\n');
-    const items: ContextMenuItem[] = [
-      {
-        type: 'action',
-        icon: faCopy,
-        label: t('menu.copySelected', {}),
-        hidden: !text,
-        onClick: () => copy(text),
-      },
-      {
-        type: 'action',
-        icon: faMagnifyingGlass,
-        label: t('menu.searchSelected', {
-          text: text.length > MAX_MENU_TEXT ? `${text.slice(0, MAX_MENU_TEXT)}…` : text,
-        }),
-        hidden: !canSearch,
-        onClick: () => onSearch(text),
-      },
-      { type: 'divider', hidden: !text },
-      {
-        type: 'action',
-        icon: faArrowRight,
-        label: t('viewer.showInLog', {}),
-        hidden: !filtered,
-        onClick: () => onLine(entry.line),
-      },
-      {
-        type: 'action',
-        icon: faCopy,
-        label: t('menu.copyLine', {}),
-        onClick: () => copy(visible(toText({ ...entry, trace: undefined }))),
-      },
-      {
-        type: 'action',
-        icon: faLayerGroup,
-        label: t('menu.copyTrace', {}),
-        hidden: !entry.trace?.length,
-        onClick: () => copy(visible(toText(entry))),
-      },
-      {
-        type: 'action',
-        icon: faLink,
-        label: t('menu.copyLineLink', {}),
-        onClick: () => copy(linkOf(entry.line)),
-      },
-      { type: 'divider', hidden: !player && !source && !entry.trace?.length },
-      {
-        type: 'action',
-        icon: faUser,
-        label: t('menu.player', { name: player ?? '' }),
-        hidden: !player,
-        onClick: () => player && onPlayer(player),
-      },
-      {
-        type: 'action',
-        icon: faMagnifyingGlass,
-        label: t('menu.source', { name: visible(source ?? '') }),
-        hidden: !source,
-        onClick: () => source && onSource(source),
-      },
-      {
-        type: 'action',
-        icon: expanded ? faChevronDown : faChevronRight,
-        label: t(expanded ? 'menu.hideTrace' : 'menu.showTrace', {}),
-        hidden: !entry.trace?.length,
-        onClick: () => onToggle(entry.line),
-      },
-    ];
-    showMenu(...menuPosition(event), items);
-  };
+  const openMenu = useLineMenu({
+    entry,
+    expanded,
+    filtered,
+    visible,
+    selection,
+    inUse,
+    onChange,
+    onLine,
+    onPlayer,
+    onSource,
+    onSearch,
+    linkOf,
+    onToggle,
+  });
 
   return (
     <div
@@ -173,8 +107,10 @@ export default function LogRow({
         wrap && 'lectern-row-wrap',
         filtered && 'lectern-row-filtered',
         selected && 'lectern-row-selected',
+        selection?.has(entry.line) && 'lectern-row-picked',
       )}
-      onContextMenu={onContextMenu}
+      data-line={entry.line}
+      onContextMenu={(event) => openMenu(event, markedEntries?.())}
     >
       <button
         type='button'
@@ -257,6 +193,16 @@ export default function LogRow({
           onClick={() => copy(visible(toText(entry)))}
         >
           <FontAwesomeIcon icon={faCopy} size='xs' />
+        </ActionIcon>
+        <ActionIcon
+          variant='default'
+          size='sm'
+          aria-label={t('viewer.lineActions', { line: entry.line })}
+          aria-haspopup='menu'
+          title={t('viewer.more', {})}
+          onClick={(event) => openMenu(event)}
+        >
+          <FontAwesomeIcon icon={faEllipsis} size='xs' />
         </ActionIcon>
       </div>
     </div>

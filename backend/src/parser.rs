@@ -241,6 +241,17 @@ impl Assembler {
         (entry, is_head)
     }
 
+    /// What the viewer shows of a line that starts an entry.
+    pub fn shown_head(&self, line: &Line) -> String {
+        let (entry, _) = self.parse(line);
+        format!("{} {}", entry.time.unwrap_or_default(), entry.message)
+    }
+
+    /// What the viewer shows of a line that continues an entry.
+    pub fn shown_trace(&self, line: &Line) -> String {
+        self.parse(line).0.message
+    }
+
     pub fn push(&mut self, line: &Line) -> Step {
         let (entry, is_head) = self.parse(line);
 

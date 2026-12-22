@@ -5,6 +5,7 @@ import {
   faDownload,
   faLink,
   faListCheck,
+  faListUl,
   faMagnifyingGlass,
   faSquareCheck,
   faTrash,
@@ -31,6 +32,8 @@ interface Options {
   onSearch: (files: LogFile[]) => void;
   onDownload: (files: LogFile[]) => void;
   onDelete: (files: LogFile[]) => void;
+  /** Lets the user tap lines to select them, or `null` while no lines are shown. */
+  onSelectLines: (() => void) | null;
 }
 
 /** Where a menu belongs: at the pointer, or below the button that a key was pressed on. */
@@ -52,6 +55,7 @@ export function useLogMenu({
   onSearch,
   onDownload,
   onDelete,
+  onSelectLines,
 }: Options) {
   const { t, tItem } = translations.useTranslations();
   const { addToast } = useToast();
@@ -108,6 +112,13 @@ export function useLogMenu({
         icon: faSquareCheck,
         label: t(isSelected ? 'menu.deselect' : 'menu.select', {}),
         onClick: () => selection.toggle(file.path),
+      },
+      {
+        type: 'action',
+        icon: faListUl,
+        label: t('lines.selectSome', {}),
+        hidden: !onSelectLines || file !== current,
+        onClick: () => onSelectLines?.(),
       },
       {
         type: 'action',

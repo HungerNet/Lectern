@@ -12,6 +12,7 @@ A log viewer for Minecraft servers on [Calagopus](https://github.com/calagopus/p
 - **Problems.** Repeated errors and warnings are grouped and counted, with the plugin or mod that likely caused them. A new crash report is pointed out above the current log.
 - **Phones.** Everything works on small screens too.
 - **Select like files.** Drag a box around logs, or use the checkboxes, <kbd>Ctrl</kbd> and <kbd>Shift</kbd>, to search in just those logs, download them as a ZIP archive, or delete them.
+- **Edit and delete lines.** Pick lines by dragging over their numbers, with <kbd>Ctrl</kbd> and <kbd>Shift</kbd>, or by tapping on a phone, then copy, change, or delete them. Also works for all matches of a search in a log. Every change can be undone.
 - **Right-click menus.** Logs and single lines have the same kind of menu as the file manager, for example to copy a line with its stack trace or to select a log and all older ones. Hold <kbd>Shift</kbd> to get the menu of the browser.
 - **Links.** The address of the page contains the log, line, and filters, so it can be shared with anyone who may read the logs.
 
@@ -26,11 +27,12 @@ Supported files are `logs/*.log`, `logs/*.log.gz`, `crash-reports/*.txt`, and th
 | `logs.read` | Open the page, read and search logs |
 | `logs.read-ips` | See the IP addresses of players |
 | `logs.download` | Download logs |
-| `logs.delete` | Delete logs |
+| `logs.delete` | Delete whole logs |
+| `logs.edit` | Change and delete single lines |
 
 They are ordinary server permissions of the panel, in the group **logs**. Give them to a subuser on the **Subusers** page of a server, or to a role for all servers its users can access. Server owners and administrators have all of them. API keys and OAuth applications only get those they were given.
 
-None of them need a file permission, and none of them give access to other files. The other three only work together with `logs.read`.
+None of them need a file permission, and none of them give access to other files. The others only work together with `logs.read`.
 
 Without `logs.read-ips`, the panel replaces IP addresses with `[IP hidden]` before it sends anything to the browser, in downloads too. A search for a hidden address finds nothing.
 
@@ -42,9 +44,17 @@ Deleted logs go to the trash of the server if it has one, and can be brought bac
 
 The logs that a server is writing to, such as `latest.log`, can only be deleted while it is offline. Otherwise everything up to its next start would be lost.
 
+### Changing lines
+
+Changing or deleting lines rewrites the log on the server, compressed ones too. All other lines stay exactly as they are. **Undo** and <kbd>Ctrl</kbd> + <kbd>Z</kbd> bring the old lines back, as long as the page stays open and nothing else has changed the log since.
+
+A change is refused if the lines are no longer the ones that were shown, or if the server is writing to the log. Without `logs.read-ips`, lines with a hidden IP address can be deleted but not edited.
+
+By default, Calagopus keeps earlier versions of changed files up to 1 MiB in its file history. To remove something from a log for good, keep in mind that it can still be found there by users with access to the files.
+
 ### Activity
 
-Reading, searching, downloading, deleting, and restoring logs is written to the activity log of the server. Repeated reads and searches within ten minutes are written once.
+Reading, searching, downloading, changing, deleting, and restoring logs is written to the activity log of the server. For changed lines, it names the log and the line numbers, but not what they said. Repeated reads and searches within ten minutes are written once.
 
 ## Where the page appears
 
@@ -56,6 +66,7 @@ If an egg configuration has its own order of server pages, add **Logs** to it. T
 
 - Up to 8 MiB of a log are shown at a time, starting from its end. Opening a search result from an earlier part of a larger log loads the lines around it.
 - Up to 1,000 logs can be downloaded at a time.
+- Lines can be changed in logs with up to 64 MiB of text, and up to 1 MiB of text at a time.
 - A search in all logs returns up to 100 matches per log and stops after about 1,000. Debug logs are left out because they repeat the other logs, unless they are selected.
 
 ## Install

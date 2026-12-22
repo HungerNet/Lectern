@@ -15,6 +15,7 @@ use std::sync::Arc;
 use utoipa::ToSchema;
 
 mod archive;
+mod edit;
 mod events;
 mod files;
 mod mask;
@@ -29,6 +30,7 @@ pub const PERMISSION_READ: &str = "logs.read";
 pub const PERMISSION_READ_IPS: &str = "logs.read-ips";
 pub const PERMISSION_DOWNLOAD: &str = "logs.download";
 pub const PERMISSION_DELETE: &str = "logs.delete";
+pub const PERMISSION_EDIT: &str = "logs.edit";
 
 /// The egg feature that makes the panel offer Minecraft's EULA prompt.
 const MINECRAFT_FEATURE: &str = "eula";
@@ -161,6 +163,10 @@ impl Extension for ExtensionStruct {
                     (
                         "delete",
                         "Allows deleting Minecraft logs and crash reports.",
+                    ),
+                    (
+                        "edit",
+                        "Allows changing and deleting single lines of Minecraft logs and crash reports.",
                     ),
                 ]),
             },

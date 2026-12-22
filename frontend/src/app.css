@@ -589,7 +589,7 @@
   white-space: nowrap;
 }
 
-.lectern-selection-count > :last-child {
+.lectern-selection-count > span {
   font-size: 0.75rem;
   color: var(--lectern-muted);
 }
@@ -659,6 +659,23 @@
   margin-top: 0.75rem;
   font-size: 0.8125rem;
   color: var(--lectern-muted);
+}
+
+/* Outside of the log, but it should look like it. */
+.mantine-Textarea-input.lectern-editor,
+.lectern-preview {
+  font: 0.78125rem / 1.25rem var(--mantine-font-family-monospace);
+}
+
+.lectern-preview {
+  max-height: 20rem;
+  padding: 0.5rem 0.75rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--lectern-border);
+  border-radius: 0.375rem;
+  scrollbar-width: thin;
 }
 
 /* Log */
@@ -765,8 +782,24 @@
   color: var(--lectern-info);
 }
 
-.lectern-row-selected {
+.lectern-row-selected,
+.lectern-row-picked {
   background: var(--lectern-selected);
+}
+
+.lectern-row-picked .lectern-line {
+  color: var(--mantine-color-blue-text);
+  opacity: 1;
+}
+
+/* Every tap selects a line here, so nothing in it can be clicked or marked. */
+.lectern-picking .lectern-row {
+  cursor: pointer;
+  user-select: none;
+}
+
+.lectern-picking .lectern-row * {
+  pointer-events: none;
 }
 
 .lectern-line {

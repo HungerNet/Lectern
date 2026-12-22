@@ -1,9 +1,7 @@
 run: true
 version: '1.0-alpha.2'
 description: |
-  - Delete logs, with the new permission `logs.delete`. They go to the trash of the server if it has one, and Undo brings them back. The log a running server writes to is protected.
-  - Select logs like files: drag a box around them, or use the checkboxes, Ctrl, and Shift. Search in just those logs, download them as a ZIP archive, or delete them.
-  - Right-click menus for logs and for single lines
-  - Arrows to the older and newer log, and the keyboard works in the list of logs
-  - The list shows how much space the logs take
-  - The list stays fast with a thousand logs
+  - Edit and delete single lines, with the new permission `logs.edit`. Works in compressed logs too, and Undo brings the old lines back.
+  - Select lines by dragging over their numbers, with Ctrl and Shift, or by tapping on a phone. Copy, edit, or delete them together.
+  - Select all matches of a search in a log, for example to delete them
+  - A button with all actions for a line, next to the one that copies it

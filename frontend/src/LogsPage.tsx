@@ -36,9 +36,12 @@ import Spinner from '@/elements/feedback/Spinner.tsx';
 import SegmentedControl from '@/elements/layout/SegmentedControl.tsx';
 import Drawer from '@/elements/overlays/Drawer.tsx';
 import Tooltip from '@/elements/overlays/Tooltip.tsx';
+import { handleRawCopyToClipboard } from '@/lib/clipboard/copy.ts';
 import { downloadBlob } from '@/lib/download/download.ts';
 import { formatTimestamp } from '@/lib/format/time.ts';
+import { redactConsoleLine } from '@/lib/network/redact.ts';
 import { useUserSetting } from '@/lib/userSettings.ts';
+import { useRedactAddresses } from '@/plugins/privacy/useRedactAddresses.ts';
 import { useKeyboardShortcuts } from '@/plugins/quick-actions/useKeyboardShortcuts.ts';
 import { useServerCan } from '@/plugins/usePermissions.ts';
 import { useToast } from '@/providers/ToastProvider.tsx';
@@ -48,19 +51,23 @@ import { downloadLogs, filesKey, getFiles, isAvailable, undoScope } from './api.
 import CrashSummary from './CrashSummary.tsx';
 import DeleteDialog from './DeleteDialog.tsx';
 import FileList from './FileList.tsx';
-import { timeRange } from './lib/entry.ts';
+import { timeRange, toText } from './lib/entry.ts';
 import { compileQuery, filterEntries, isFiltering, summarize, validFilter } from './lib/filter.ts';
 import { isWrittenTo } from './lib/groups.ts';
 import { fullLabel } from './lib/labels.ts';
 import { findProblems, toQuery } from './lib/problems.ts';
 import { EMPTY_FILTER, type Entry, type Filter, type LogFile } from './lib/types.ts';
 import { type PageState, readUrl, writeUrl } from './lib/url.ts';
+import LineActions from './LineActions.tsx';
+import LinesDialog, { type LineChange } from './LinesDialog.tsx';
 import LogViewer from './LogViewer.tsx';
 import ProblemsView from './ProblemsView.tsx';
 import SearchBar from './SearchBar.tsx';
 import SearchResults from './SearchResults.tsx';
 import SelectionActions from './SelectionActions.tsx';
 import translations from './translations.ts';
+import { type Change, useLineChanges } from './useLineMenu.ts';
+import { useLineSelection } from './useLineSelection.ts';
 import { useLog } from './useLog.ts';
 import { useLogMenu } from './useLogMenu.ts';
 import { useLogSearch } from './useLogSearch.ts';
@@ -98,10 +105,11 @@ export default function LogsPage() {
 
 function Logs({ server }: { server: string }) {
   const { t, tItem } = translations.useTranslations();
-  const { addPendingToast } = useToast();
+  const { addToast, addPendingToast } = useToast();
   const canSeeAddresses = useServerCan('logs.read-ips');
   const canDownload = useServerCan('logs.download');
   const canDelete = useServerCan('logs.delete');
+  const [redact] = useRedactAddresses();
   const serverName = useServerStore((state) => state.server.name);
   const isOffline = useServerStore((state) => state.socketConnected && state.state === 'offline');
 
@@ -119,6 +127,8 @@ function Logs({ server }: { server: string }) {
   const [downloading, setDownloading] = useState(false);
   // The logs stay in the dialog while it closes.
   const [deleting, setDeleting] = useState<{ files: LogFile[]; opened: boolean }>({ files: [], opened: false });
+
+  const [changing, setChanging] = useState<(LineChange & { id: number; opened: boolean }) | null>(null);
 
   // Where the user was in each step of the browser history, so that going back continues there.
   const places = useRef(new Map<string, number | null>());
@@ -159,6 +169,17 @@ function Logs({ server }: { server: string }) {
   const shown = useMemo(() => filterEntries(entries, shownFilter), [entries, shownFilter]);
   const filtered = isFiltering(shownFilter);
   const range = useMemo(() => timeRange(entries), [entries]);
+  // Line numbers mean something else once the log was loaded again.
+  const lines = useLineSelection(shown, [path, log.load, filterKey, scope, view].join('\n'));
+  const isPickingLines = lines.picking || lines.entries.length > 0;
+
+  // Only one selection at a time can have the actions at the bottom of the page.
+  useEffect(() => {
+    if (selection.files.length > 0) lines.clear();
+  }, [selection.files.length > 0]);
+  useEffect(() => {
+    if (isPickingLines) selection.clear();
+  }, [isPickingLines]);
 
   /** Takes a step in the browser history, or changes the current one with `replace`. */
   const update = (change: Partial<PageState>, { replace = false, from }: { replace?: boolean; from?: Origin } = {}) => {
@@ -214,6 +235,33 @@ function Logs({ server }: { server: string }) {
   };
   const downloadFiles = (files: LogFile[]) => download(files.map((file) => file.path));
 
+  const isInUse = (file: LogFile) => !isOffline && isWrittenTo(file);
+  const { canEdit, reasonAgainst } = useLineChanges(!!file && isInUse(file));
+  const textOfLines = () => {
+    const text = lines.entries.map(toText).join('\n');
+    return redact ? redactConsoleLine(text) : text;
+  };
+  const changeLines = (change: Change, entries: Entry[], path: string) => {
+    const changed = files.find((file) => file.path === path);
+    const name = changed ? fullLabel(changed, t) : path;
+    setChanging((last) => ({ id: (last?.id ?? 0) + 1, opened: true, change, file: path, name, entries }));
+  };
+  const onLinesChanged = (changed: string) => {
+    list.refetch();
+    search.refresh(changed);
+    if (changed !== path) return;
+
+    log.reload();
+    // The line that was linked to may have moved.
+    if (line !== null) update({ line: null }, { replace: true });
+  };
+
+  // Undoing a change may happen much later, when something else is shown.
+  const latestOnChanged = useRef(onLinesChanged);
+  useEffect(() => {
+    latestOnChanged.current = onLinesChanged;
+  });
+
   const askToDelete = (files: LogFile[]) => {
     const inUse = !isOffline && files.every(isWrittenTo);
     if (canDelete && files.length > 0 && !inUse) setDeleting({ files, opened: true });
@@ -242,6 +290,13 @@ function Logs({ server }: { server: string }) {
     onSearch: searchSelected,
     onDownload: downloadFiles,
     onDelete: askToDelete,
+    onSelectLines:
+      scope === 'file' && view === 'log'
+        ? () => {
+            setChoosing(false);
+            lines.pick();
+          }
+        : null,
   });
 
   useKeyboardShortcuts({
@@ -258,8 +313,42 @@ function Logs({ server }: { server: string }) {
     enabled: selection.files.length > 0 && !deleting.opened,
   });
   useKeyboardShortcuts({
+    shortcuts: [
+      {
+        id: 'files.deselectAll',
+        callback: () => {
+          if (!document.querySelector('[role="menu"]')) lines.clear();
+        },
+      },
+      {
+        id: 'files.delete',
+        callback: () => {
+          if (!path || !canEdit || lines.entries.length === 0) return;
+          const reason = reasonAgainst('delete', lines.entries);
+          if (reason) addToast(reason, 'error');
+          else changeLines('delete', lines.entries, path);
+        },
+      },
+    ],
+    enabled: isPickingLines && !changing?.opened,
+  });
+  useKeyboardShortcuts({
     shortcuts: [{ id: 'general.undo', callback: () => void runLastUndoEntry(undoScope(server)) }],
   });
+
+  // Copies selected lines like selected text, unless there is text that was selected.
+  useEffect(() => {
+    if (lines.entries.length === 0) return;
+    const onCopy = (event: ClipboardEvent) => {
+      const isTyping = event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement;
+      if (isTyping || window.getSelection()?.toString()) return;
+      event.preventDefault();
+      event.clipboardData?.setData('text/plain', textOfLines());
+    };
+    document.addEventListener('copy', onCopy);
+
+    return () => document.removeEventListener('copy', onCopy);
+  }, [lines.entries, redact]);
 
   if (list.isPending) return <Spinner.Centered />;
   if (list.isError) {
@@ -338,7 +427,7 @@ function Logs({ server }: { server: string }) {
   );
 
   return (
-    <div className={classNames('lectern', isSelecting && 'lectern-selecting')}>
+    <div className={classNames('lectern', (isSelecting || isPickingLines) && 'lectern-selecting')}>
       <aside className='lectern-sidebar'>{fileList}</aside>
       <Drawer
         opened={choosing}
@@ -356,6 +445,24 @@ function Logs({ server }: { server: string }) {
       </Drawer>
       {/* The list in the drawer covers this one and has the same actions below it. */}
       <ActionBar opened={isSelecting && !choosing}>{selectionActions}</ActionBar>
+      <ActionBar opened={isPickingLines && !isSelecting && !choosing}>
+        <LineActions
+          entries={lines.entries}
+          inUse={!!file && isInUse(file)}
+          onCopy={() => handleRawCopyToClipboard(textOfLines(), addToast)}
+          onChange={(change, entries) => changeLines(change, entries, path)}
+          onClear={lines.clear}
+        />
+      </ActionBar>
+      {changing && (
+        <LinesDialog
+          key={changing.id}
+          server={server}
+          {...changing}
+          onClose={() => setChanging({ ...changing, opened: false })}
+          onChanged={(file) => latestOnChanged.current(file)}
+        />
+      )}
       <DeleteDialog
         {...deleting}
         running={!isOffline}
@@ -565,6 +672,8 @@ function Logs({ server }: { server: string }) {
             selected={selection.files.length}
             linkOf={linkOf}
             onMenu={openMenu}
+            isInUse={isInUse}
+            onChange={changeLines}
             pattern={pattern}
             wrap={wrap}
             place={place}
@@ -646,6 +755,9 @@ function Logs({ server }: { server: string }) {
                 currentPlace={currentPlace}
                 onLine={(line) => openLine(line)}
                 linkOf={(line) => linkOf(page.file, line)}
+                selection={lines}
+                inUse={!!file && isInUse(file)}
+                onChange={(change, entries) => changeLines(change, entries, path)}
               />
             )}
           </>

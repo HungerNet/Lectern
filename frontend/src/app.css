@@ -79,6 +79,12 @@
   gap: 0.625rem;
 }
 
+/* Keeps the bar with the actions for selected logs from covering the last lines. */
+.lectern-selecting > .lectern-main,
+.lectern-selecting > .lectern-sidebar {
+  padding-bottom: 2.25rem;
+}
+
 /* Buttons of the panel bring their own styles, which these have to win against. */
 .lectern .lectern-choose {
   display: none;
@@ -101,6 +107,11 @@
 }
 
 @media (max-width: 48rem) {
+  /* The bar has two rows here. */
+  .lectern-selecting > .lectern-main {
+    padding-bottom: 5rem;
+  }
+
   .lectern .lectern-chips {
     flex-wrap: nowrap;
     overflow-x: auto;
@@ -309,6 +320,10 @@
   font-size: 0.9375rem;
 }
 
+.lectern-steps {
+  display: inline-flex;
+}
+
 .lectern-spacer {
   flex: 1;
 }
@@ -376,20 +391,56 @@
   background: var(--mantine-color-body);
 }
 
-.lectern-file {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  width: 100%;
-  padding: 0.375rem 0.5rem;
-  border-radius: 0.375rem;
-  font-size: 0.8125rem;
-  text-align: left;
-  color: var(--lectern-text);
-  cursor: pointer;
+/* Reaches below the last log, so a selection can be dragged from there. */
+.lectern-files-area {
+  min-height: 100%;
+  overflow: clip;
+  user-select: none;
 }
 
-.lectern-file svg {
+.lectern-files-total {
+  flex: none;
+  padding: 0 0.5rem;
+  font-size: 0.6875rem;
+  color: var(--lectern-muted);
+}
+
+.lectern-day {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.lectern-day button {
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--mantine-color-blue-text);
+  cursor: pointer;
+  opacity: 0;
+}
+
+.lectern-day button:hover {
+  text-decoration: underline;
+}
+
+.lectern-files section:hover > .lectern-day button,
+.lectern-files-selecting .lectern-day button,
+.lectern-day button:focus-visible {
+  opacity: 1;
+}
+
+.lectern-file {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 0.375rem;
+  font-size: 0.8125rem;
+  color: var(--lectern-text);
+}
+
+.lectern-file-mark > svg,
+.lectern-file-more svg {
   color: var(--lectern-muted);
 }
 
@@ -397,9 +448,107 @@
   background: var(--lectern-hover);
 }
 
+.lectern-file-current,
+.lectern-file-current:hover,
 .lectern-file-selected,
 .lectern-file-selected:hover {
   background: var(--lectern-selected);
+}
+
+/* While logs are selected, the open one is only marked at its side. */
+.lectern-files-selecting .lectern-file-current:not(.lectern-file-selected) {
+  background: none;
+}
+
+.lectern-files-selecting .lectern-file-current::before {
+  content: '';
+  position: absolute;
+  inset: 0.375rem auto 0.375rem 0;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--mantine-color-blue-filled);
+}
+
+/* The icon makes room for a checkbox when it is needed. */
+.lectern-file-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  align-self: stretch;
+  width: 2rem;
+  cursor: pointer;
+}
+
+.lectern-file-mark > * {
+  grid-area: 1 / 1;
+}
+
+.lectern-file-mark > :not(svg) {
+  opacity: 0;
+}
+
+.lectern-file-mark input {
+  cursor: pointer;
+}
+
+.lectern-files-selecting .lectern-file-mark > :not(svg),
+.selection-area-dragging .lectern-file-mark > :not(svg) {
+  opacity: 1;
+}
+
+.lectern-files-selecting .lectern-file-mark > svg,
+.selection-area-dragging .lectern-file-mark > svg {
+  opacity: 0;
+}
+
+@media (hover: hover) {
+  .lectern-file:hover .lectern-file-mark > :not(svg) {
+    opacity: 1;
+  }
+
+  .lectern-file:hover .lectern-file-mark > svg {
+    opacity: 0;
+  }
+}
+
+.lectern-file-link {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.375rem 0;
+  border-radius: 0.375rem;
+  -webkit-touch-callout: none;
+  /* The name of the day covers the upper edge of the list. */
+  scroll-margin: 2.25rem 0 0.5rem;
+}
+
+.lectern-file:has(> .lectern-file-link:focus-visible) {
+  outline: 2px solid var(--mantine-color-blue-filled);
+  outline-offset: -2px;
+}
+
+.lectern-file-link:focus-visible {
+  outline: none;
+}
+
+.lectern-file-more {
+  flex: none;
+  align-self: stretch;
+  width: 1.75rem;
+  border-radius: 0.375rem;
+  cursor: pointer;
+}
+
+.lectern-file-more:hover {
+  background: var(--lectern-hover);
+}
+
+@media (hover: hover) {
+  .lectern-file:not(:hover, :focus-within) .lectern-file-more {
+    opacity: 0;
+  }
 }
 
 .lectern-file svg.lectern-file-latest {
@@ -429,6 +578,89 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Selected logs */
+
+.lectern-selection-count {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin: auto 0.375rem;
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}
+
+.lectern-selection-count > :last-child {
+  font-size: 0.75rem;
+  color: var(--lectern-muted);
+}
+
+/* Only the list scrolls in the drawer, so what is below it stays visible. */
+.mantine-Drawer-content.lectern-drawer,
+.mantine-Drawer-body.lectern-drawer-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.mantine-Drawer-body.lectern-drawer-body {
+  flex: 1;
+  min-height: 0;
+}
+
+.lectern-drawer-body > .lectern-files {
+  flex: 1;
+}
+
+.lectern-drawer-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  padding-top: 0.75rem;
+}
+
+.lectern-drawer-actions > :nth-child(n + 3) {
+  flex: 1 1 auto;
+  padding-inline: 0.5rem;
+}
+
+/* Leaves the second row to the buttons where they do not fit next to it. */
+@media (max-width: 48rem) {
+  .lectern-selection-count {
+    flex: 1 0 calc(100% - 3.5rem);
+  }
+}
+
+.lectern-deleted {
+  max-height: 15rem;
+  overflow-y: auto;
+  border: 1px solid var(--lectern-border);
+  border-radius: 0.375rem;
+  scrollbar-width: thin;
+}
+
+.lectern-deleted li {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.375rem 0.75rem;
+  font-size: 0.8125rem;
+}
+
+.lectern-deleted li + li {
+  border-top: 1px solid var(--lectern-border);
+}
+
+.lectern-deleted li > :last-child {
+  color: var(--lectern-muted);
+  white-space: nowrap;
+}
+
+.lectern-note {
+  margin-top: 0.75rem;
+  font-size: 0.8125rem;
+  color: var(--lectern-muted);
+}
+
 /* Log */
 
 .lectern-viewer,
@@ -447,6 +679,7 @@
 .lectern-notice {
   display: grid;
   place-items: center;
+  padding: 0 1rem;
 }
 
 .lectern-scroll {

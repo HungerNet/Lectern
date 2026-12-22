@@ -21,6 +21,9 @@ export const crashTimeOf = (file: LogFile) =>
         .join(':') ?? null)
     : null;
 
+/** Whether a running server writes to this log, which must not be deleted until it stops. */
+export const isWrittenTo = (file: LogFile) => file.kind === 'latest' || file.name === 'debug.log';
+
 export const dateOf = (file: LogFile) => file.date ?? toDateKey(new Date(file.modified));
 
 /** Groups files by day. Expects them sorted from newest to oldest, as the backend returns them. */

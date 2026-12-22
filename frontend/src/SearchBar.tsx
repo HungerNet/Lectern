@@ -40,6 +40,8 @@ const CHIP_LABELS: Partial<Record<EventKind, 'search.joinsAndLeaves' | 'search.r
 interface Props {
   scope: Scope;
   filter: Filter;
+  /** How many logs are selected, which limits a search in all logs to them. */
+  selected: number;
   /** What the current log contains, or `null` while that is not known. */
   summary: Summary | null;
   /** Crash reports have no kinds of lines to choose from. */
@@ -53,8 +55,8 @@ const toggle = <T,>(values: T[], group: T[]) =>
     ? values.filter((value) => !group.includes(value))
     : [...new Set([...values, ...group])];
 
-export default function SearchBar({ scope, filter, summary, hasChips, onScope, onFilter }: Props) {
-  const { t } = translations.useTranslations();
+export default function SearchBar({ scope, filter, selected, summary, hasChips, onScope, onFilter }: Props) {
+  const { t, tItem } = translations.useTranslations();
   const input = useRef<HTMLInputElement>(null);
   const sent = useRef(filter.query);
   const [query, setQuery] = useState(filter.query);
@@ -96,7 +98,11 @@ export default function SearchBar({ scope, filter, summary, hasChips, onScope, o
   };
 
   const inAll = scope === 'all';
-  const placeholder = t(inAll ? 'search.placeholderAll' : 'search.placeholder', {});
+  const placeholder = !inAll
+    ? t('search.placeholder', {})
+    : selected > 0
+      ? t('search.placeholderSelected', { logs: tItem('log', selected) })
+      : t('search.placeholderAll', {});
 
   // Info is what remains without problems, which only helps to hide debug output.
   const hasDebug = !inAll && !!summary?.levels.debug;
@@ -217,7 +223,10 @@ export default function SearchBar({ scope, filter, summary, hasChips, onScope, o
           onChange={(scope) => onScope(scope === 'all' ? 'all' : 'file')}
           data={[
             { value: 'file', label: t('search.thisLog', {}) },
-            { value: 'all', label: t('search.allLogs', {}) },
+            {
+              value: 'all',
+              label: selected > 0 ? t('search.selectedLogs', { count: selected }) : t('search.allLogs', {}),
+            },
           ]}
         />
       </div>

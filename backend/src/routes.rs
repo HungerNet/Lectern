@@ -1,5 +1,6 @@
 use crate::{
-    LecternSettings, PACKAGE_NAME, PERMISSION_DOWNLOAD, PERMISSION_READ, PERMISSION_READ_IPS,
+    LecternSettings, PACKAGE_NAME, PERMISSION_DELETE, PERMISSION_DOWNLOAD, PERMISSION_READ,
+    PERMISSION_READ_IPS, archive,
     files::{DIRECTORIES, LogKind, LogPath},
     is_available, mask,
     parser::{self, Assembler, Entry},
@@ -30,6 +31,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
+use tokio_util::io::{ReaderStream, StreamReader, SyncIoBridge};
 use utoipa_axum::router::OpenApiRouter;
 use wings_api::client::{ApiHttpError, WingsClient};
 
@@ -46,6 +48,12 @@ const MAX_STARTS: usize = 20;
 /// A log names its start within its first lines, so there is no need to read further.
 const MAX_START_BYTES: u64 = 16 * 1024;
 
+/// The most logs that are downloaded or deleted at once.
+const MAX_SELECTED: usize = 1_000;
+
+/// Bounds how many archives are packed at once across the whole panel.
+static ARCHIVE_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
 /// Bounds how many logs are searched or opened for their start at once across the whole panel.
 static SEARCH_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
@@ -56,7 +64,9 @@ pub fn server_router(router: OpenApiRouter<State>) -> OpenApiRouter<State> {
         .route("/lectern/content", get(read_content))
         .route("/lectern/tail", get(read_tail))
         .route("/lectern/search", post(search_files))
-        .route("/lectern/download", get(download_file))
+        .route("/lectern/download", get(download_file).post(download_files))
+        .route("/lectern/delete", post(delete_files))
+        .route("/lectern/restore", post(restore_files))
 }
 
 pub fn admin_router(router: OpenApiRouter<State>) -> OpenApiRouter<State> {
@@ -105,6 +115,22 @@ impl LogAccess {
         LogPath::parse(path)
             .filter(|log| !self.server.is_ignored(log.path(), false))
             .ok_or_else(|| not_found("log not found"))
+    }
+
+    /// Checks the paths of several logs that the user selected.
+    fn resolve_selected(&mut self, paths: &[String]) -> Result<Vec<LogPath>, ApiResponse> {
+        if paths.is_empty() || paths.len() > MAX_SELECTED {
+            return Err(ApiResponse::error("select between 1 and 1,000 logs"));
+        }
+        let mut logs = Vec::<LogPath>::with_capacity(paths.len());
+        for path in paths {
+            let log = self.resolve(path)?;
+            if !logs.contains(&log) {
+                logs.push(log);
+            }
+        }
+
+        Ok(logs)
     }
 
     async fn size(&self, log: &LogPath) -> Result<u64, ApiResponse> {
@@ -658,6 +684,275 @@ async fn download_file(
         .with_header("Content-Security-Policy", "sandbox")
         .with_header("X-Content-Type-Options", "nosniff")
         .ok()
+}
+
+#[derive(Deserialize)]
+struct SelectedPayload {
+    files: Vec<String>,
+}
+
+/// Sends several logs as one ZIP archive, which is packed while it is sent.
+async fn download_files(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    activity_logger: GetServerActivityLogger,
+    shared::Payload(payload): shared::Payload<SelectedPayload>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(PERMISSION_DOWNLOAD)?;
+    let mut access = LogAccess::new(&state, &permissions, server).await?;
+    let logs = access.resolve_selected(&payload.files)?;
+
+    // Once the archive is on its way, a log that is gone could only end it early.
+    let stat = access
+        .client
+        .post_servers_server_files_stat(
+            access.server.uuid,
+            &wings_api::servers_server_files_stat::post::RequestBody {
+                root: "/".into(),
+                files: logs.iter().map(|log| log.path().into()).collect(),
+            },
+        )
+        .await
+        .map_err(wings_error)?;
+    if stat.entries.iter().filter(|entry| entry.file).count() < logs.len() {
+        return Err(not_found("some of these logs no longer exist"));
+    }
+
+    let paths: Vec<_> = logs.iter().map(LogPath::path).collect();
+    activity_logger
+        .log(
+            "server:logs.download",
+            serde_json::json!({ "files": paths }),
+        )
+        .await;
+
+    let modified = stat.entries.into_iter().map(|entry| entry.modified);
+    let logs: Vec<_> = logs.into_iter().zip(modified).collect();
+    let permit = ARCHIVE_PERMITS.acquire().await;
+    let runtime = tokio::runtime::Handle::current();
+    let (reader, writer) = tokio::io::duplex(BUFFER_BYTES);
+    let (complete, completed) = tokio::sync::oneshot::channel();
+
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let writer = SyncIoBridge::new_with_handle(writer, runtime.clone());
+        let packed = archive::pack(writer, logs, |log| {
+            let contents = runtime.block_on(access.open(log))?;
+            let contents: Box<dyn AsyncRead + Send + Unpin> = if access.mask_addresses {
+                let stream = masked_stream(contents).map_ok(std::io::Cursor::new);
+                Box::new(StreamReader::new(Box::pin(stream)))
+            } else {
+                Box::new(contents)
+            };
+
+            Ok(SyncIoBridge::new_with_handle(contents, runtime.clone()))
+        });
+
+        match packed {
+            Ok(()) => _ = complete.send(()),
+            Err(error) => tracing::debug!("failed to pack logs: {error:?}"),
+        }
+    });
+
+    // Ends the response with an error if a log is missing, so that the download fails as well.
+    let end = futures_util::stream::once(async {
+        completed
+            .await
+            .map(|()| Default::default())
+            .map_err(std::io::Error::other)
+    });
+
+    ApiResponse::new(Body::from_stream(ReaderStream::new(reader).chain(end)))
+        .with_header("Content-Type", "application/zip")
+        .with_header("Content-Disposition", "attachment")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .ok()
+}
+
+#[derive(Deserialize)]
+struct DeletePayload {
+    files: Vec<String>,
+    /// Skips the trash of the server, if it has one.
+    #[serde(default)]
+    permanent: bool,
+}
+
+async fn delete_files(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    activity_logger: GetServerActivityLogger,
+    shared::Payload(payload): shared::Payload<DeletePayload>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(PERMISSION_DELETE)?;
+    let mut access = LogAccess::new(&state, &permissions, server).await?;
+    let logs = access.resolve_selected(&payload.files)?;
+
+    if logs.iter().any(LogPath::is_written_to) {
+        let server = access
+            .client
+            .get_servers_server(access.server.uuid)
+            .await
+            .map_err(wings_error)?;
+        if !matches!(server.state, wings_api::ServerState::Offline) {
+            return ApiResponse::error("the server is writing to this log, stop it first")
+                .with_status(StatusCode::CONFLICT)
+                .ok();
+        }
+    }
+
+    let trash = !payload.permanent
+        && access
+            .server
+            .effective_trash(&*state.settings.get().await?)
+            .retention
+            .is_some();
+    let client = access
+        .client
+        .ignoring(access.server.subuser_ignored_files.unwrap_or_default());
+    let server = access.server.uuid;
+    let files: Vec<compact_str::CompactString> = logs.iter().map(|log| log.path().into()).collect();
+
+    #[derive(Serialize)]
+    struct Response {
+        deleted: u64,
+        /// What can be restored from the trash.
+        entries: Vec<uuid::Uuid>,
+    }
+
+    // Logs that are gone have to show up in the activity log, even if the user leaves meanwhile.
+    tokio::spawn(async move {
+        let (entries, files) = if trash {
+            let trashed = client
+                .post_servers_server_files_trash(
+                    server,
+                    &wings_api::servers_server_files_trash::post::RequestBody {
+                        root: "/".into(),
+                        files,
+                    },
+                )
+                .await
+                .map_err(wings_error)?;
+            if !trashed.entries.is_empty() {
+                let files: Vec<_> = trashed.entries.iter().map(|entry| &entry.path).collect();
+                activity_logger
+                    .log("server:logs.trash", serde_json::json!({ "files": files }))
+                    .await;
+            }
+
+            // Logs on another file system cannot be moved to the trash.
+            (trashed.entries, trashed.skipped)
+        } else {
+            (Vec::new(), files)
+        };
+
+        let mut deleted = entries.len() as u64;
+        if !files.is_empty() {
+            let request = wings_api::servers_server_files_delete::post::RequestBody {
+                root: "/".into(),
+                files,
+            };
+            let gone = client
+                .post_servers_server_files_delete(server, &request)
+                .await
+                .map_err(wings_error)?
+                .deleted;
+            if gone > 0 {
+                activity_logger
+                    .log(
+                        "server:logs.delete",
+                        serde_json::json!({ "files": request.files }),
+                    )
+                    .await;
+            }
+            deleted += gone;
+        }
+
+        ApiResponse::new_serialized(Response {
+            deleted,
+            entries: entries.into_iter().map(|entry| entry.uuid).collect(),
+        })
+        .ok()
+    })
+    .await?
+}
+
+#[derive(Deserialize)]
+struct RestorePayload {
+    entries: Vec<uuid::Uuid>,
+}
+
+/// Brings deleted logs back from the trash. Anything else in there needs file permissions.
+async fn restore_files(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    activity_logger: GetServerActivityLogger,
+    shared::Payload(payload): shared::Payload<RestorePayload>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(PERMISSION_DELETE)?;
+    let mut access = LogAccess::new(&state, &permissions, server).await?;
+    if payload.entries.is_empty() || payload.entries.len() > MAX_SELECTED {
+        return ApiResponse::error("select between 1 and 1,000 logs").ok();
+    }
+
+    let (client, server) = (&access.client, access.server.uuid);
+    let trashed: Vec<_> = futures_util::stream::iter(payload.entries)
+        .map(|entry| async move {
+            client
+                .get_servers_server_files_trash_entry(server, entry, &Default::default())
+                .await
+        })
+        .buffered(8)
+        .collect()
+        .await;
+
+    let mut entries = Vec::with_capacity(trashed.len());
+    for trashed in trashed {
+        let entry = trashed.map_err(wings_error)?.entry;
+        access.resolve(&entry.path)?;
+        entries.push(
+            wings_api::servers_server_files_trash_restore::post::RequestBodyEntries {
+                uuid: entry.uuid,
+                path: None,
+            },
+        );
+    }
+
+    let client = access
+        .client
+        .ignoring(access.server.subuser_ignored_files.unwrap_or_default());
+    #[derive(Serialize)]
+    struct Response {
+        restored: usize,
+    }
+
+    tokio::spawn(async move {
+        let restored = client
+            .post_servers_server_files_trash_restore(
+                server,
+                &wings_api::servers_server_files_trash_restore::post::RequestBody {
+                    entries,
+                    overwrite: false,
+                },
+            )
+            .await
+            .map_err(wings_error)?
+            .restored;
+        if !restored.is_empty() {
+            let files: Vec<_> = restored.iter().map(|entry| &entry.path).collect();
+            activity_logger
+                .log("server:logs.restore", serde_json::json!({ "files": files }))
+                .await;
+        }
+
+        ApiResponse::new_serialized(Response {
+            restored: restored.len(),
+        })
+        .ok()
+    })
+    .await?
 }
 
 /// Streams a log with its addresses hidden, holding only a small part of it in memory.

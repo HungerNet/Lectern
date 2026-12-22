@@ -5,6 +5,11 @@ export const PACKAGE_NAME = 'dev.hungernet.lectern';
 
 const url = (server: string, path: string) => `/api/client/servers/${server}/lectern/${path}`;
 
+/** Where the list of logs is cached. */
+export const filesKey = (server: string) => ['server', server, 'lectern', 'files'];
+/** Which deletions the keyboard shortcut of the panel undoes on this page. */
+export const undoScope = (server: string) => `server:${server}:logs`;
+
 export async function getFiles(server: string): Promise<LogFile[]> {
   const { data } = await axiosInstance.get<{ files: LogFile[] }>(url(server, 'files'));
   return data.files;
@@ -65,9 +70,55 @@ export async function searchFiles(server: string, files: string[], filter: Filte
   return data.results;
 }
 
-export async function downloadLog(server: string, file: string): Promise<Blob> {
-  const { data } = await axiosInstance.get<Blob>(url(server, 'download'), { params: { file }, responseType: 'blob' });
+/** An error that answers a download is sent as a file as well, which hides what it says. */
+const readError = async (error: { response?: { data: unknown } }) => {
+  const { response } = error;
+  if (response?.data instanceof Blob) response.data = await response.data.text().then(JSON.parse, () => null);
+  throw error;
+};
+
+/** One log as text, or several as a ZIP archive. */
+export async function downloadLogs(server: string, files: string[]): Promise<Blob> {
+  const request =
+    files.length === 1
+      ? axiosInstance.get<Blob>(url(server, 'download'), { params: { file: files[0] }, responseType: 'blob' })
+      : axiosInstance.post<Blob>(url(server, 'download'), { files }, { responseType: 'blob' });
+  const { data } = await request.catch(readError);
   return data;
+}
+
+export interface Deletion {
+  deleted: number;
+  /** What `restoreLogs` can bring back, which is nothing if the logs did not go to the trash. */
+  entries: string[];
+}
+
+/** The backend accepts up to this many logs per request. */
+const MAX_SELECTED = 1_000;
+const inBatches = (values: string[]) =>
+  Array.from({ length: Math.ceil(values.length / MAX_SELECTED) }, (_, index) =>
+    values.slice(index * MAX_SELECTED, (index + 1) * MAX_SELECTED),
+  );
+
+export async function deleteLogs(server: string, files: string[], permanent: boolean): Promise<Deletion> {
+  const total: Deletion = { deleted: 0, entries: [] };
+  for (const batch of inBatches(files)) {
+    const { data } = await axiosInstance.post<Deletion>(url(server, 'delete'), { files: batch, permanent });
+    total.deleted += data.deleted;
+    total.entries.push(...data.entries);
+  }
+
+  return total;
+}
+
+export async function restoreLogs(server: string, entries: string[]): Promise<number> {
+  let restored = 0;
+  for (const batch of inBatches(entries)) {
+    const { data } = await axiosInstance.post<{ restored: number }>(url(server, 'restore'), { entries: batch });
+    restored += data.restored;
+  }
+
+  return restored;
 }
 
 export interface Settings {

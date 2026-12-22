@@ -14,6 +14,7 @@ use shared::{
 use std::sync::Arc;
 use utoipa::ToSchema;
 
+mod archive;
 mod events;
 mod files;
 mod mask;
@@ -27,6 +28,7 @@ pub const PACKAGE_NAME: &str = "dev.hungernet.lectern";
 pub const PERMISSION_READ: &str = "logs.read";
 pub const PERMISSION_READ_IPS: &str = "logs.read-ips";
 pub const PERMISSION_DOWNLOAD: &str = "logs.download";
+pub const PERMISSION_DELETE: &str = "logs.delete";
 
 /// The egg feature that makes the panel offer Minecraft's EULA prompt.
 const MINECRAFT_FEATURE: &str = "eula";
@@ -155,6 +157,10 @@ impl Extension for ExtensionStruct {
                     (
                         "download",
                         "Allows downloading Minecraft logs and crash reports.",
+                    ),
+                    (
+                        "delete",
+                        "Allows deleting Minecraft logs and crash reports.",
                     ),
                 ]),
             },

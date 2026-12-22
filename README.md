@@ -5,12 +5,14 @@ A log viewer for Minecraft servers on [Calagopus](https://github.com/calagopus/p
 ## Features
 
 - **Readable logs.** Levels, plugins, and players stand out, Minecraft and console color codes are shown as colors, and stack traces fold into one line.
-- **All logs in one place.** The current log, archived `.log.gz` files, and crash reports, grouped by day with the time each one starts. A calendar jumps to a day.
+- **All logs in one place.** The current log, archived `.log.gz` files, and crash reports, grouped by day with the time each one starts. A calendar jumps to a day, and the arrows next to the name of a log lead to the one before or after it.
 - **Search.** Look through the open log or all logs at once, with plain text or a regular expression. **Show in log** opens a match with everything that happened around it, and **Back to results** returns to the same spot. <kbd>Ctrl</kbd> + <kbd>F</kbd> jumps to the search.
 - **Filters.** Errors, warnings, chat, commands, joins, leaves, deaths, advancements, restarts, and single players. Click a player or plugin in the log to filter by it.
 - **Live updates.** The current log follows the server and can be paused.
 - **Problems.** Repeated errors and warnings are grouped and counted, with the plugin or mod that likely caused them. A new crash report is pointed out above the current log.
 - **Phones.** Everything works on small screens too.
+- **Select like files.** Drag a box around logs, or use the checkboxes, <kbd>Ctrl</kbd> and <kbd>Shift</kbd>, to search in just those logs, download them as a ZIP archive, or delete them.
+- **Right-click menus.** Logs and single lines have the same kind of menu as the file manager, for example to copy a line with its stack trace or to select a log and all older ones. Hold <kbd>Shift</kbd> to get the menu of the browser.
 - **Links.** The address of the page contains the log, line, and filters, so it can be shared with anyone who may read the logs.
 
 Times are shown as they are in the logs, which is the time zone of the server.
@@ -24,14 +26,25 @@ Supported files are `logs/*.log`, `logs/*.log.gz`, `crash-reports/*.txt`, and th
 | `logs.read` | Open the page, read and search logs |
 | `logs.read-ips` | See the IP addresses of players |
 | `logs.download` | Download logs |
+| `logs.delete` | Delete logs |
 
-None of them need a file permission, and none of them give access to other files. Server owners and administrators have all three.
+They are ordinary server permissions of the panel, in the group **logs**. Give them to a subuser on the **Subusers** page of a server, or to a role for all servers its users can access. Server owners and administrators have all of them. API keys and OAuth applications only get those they were given.
+
+None of them need a file permission, and none of them give access to other files. The other three only work together with `logs.read`.
 
 Without `logs.read-ips`, the panel replaces IP addresses with `[IP hidden]` before it sends anything to the browser, in downloads too. A search for a hidden address finds nothing.
 
 Files that are hidden from a subuser in their ignored files stay hidden here. To give someone access to logs only, leave `logs/` out of that list.
 
-Reading, searching, and downloading logs is written to the activity log of the server. Repeated reads and searches within ten minutes are written once.
+### Deleting
+
+Deleted logs go to the trash of the server if it has one, and can be brought back with **Undo** or <kbd>Ctrl</kbd> + <kbd>Z</kbd> right after. Later, restoring them takes access to the trash in the file manager. Without a trash, or with **Delete permanently**, they are gone.
+
+The logs that a server is writing to, such as `latest.log`, can only be deleted while it is offline. Otherwise everything up to its next start would be lost.
+
+### Activity
+
+Reading, searching, downloading, deleting, and restoring logs is written to the activity log of the server. Repeated reads and searches within ten minutes are written once.
 
 ## Where the page appears
 
@@ -42,7 +55,8 @@ If an egg configuration has its own order of server pages, add **Logs** to it. T
 ## Limits
 
 - Up to 8 MiB of a log are shown at a time, starting from its end. Opening a search result from an earlier part of a larger log loads the lines around it.
-- A search in all logs returns up to 100 matches per log and stops after about 1,000. Debug logs are left out because they repeat the other logs.
+- Up to 1,000 logs can be downloaded at a time.
+- A search in all logs returns up to 100 matches per log and stops after about 1,000. Debug logs are left out because they repeat the other logs, unless they are selected.
 
 ## Install
 

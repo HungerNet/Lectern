@@ -46,6 +46,7 @@ export default function LogViewer({
   const atEnd = useRef(startAtEnd && target === null && place === null);
   const lastTop = useRef(0);
   const clicked = useRef<number | null>(null);
+  const isHeld = useRef(false);
   const [isAtEnd, setIsAtEnd] = useState(atEnd.current);
   const [seenLine, setSeenLine] = useState(entries.at(-1)?.line ?? 0);
   const [toggled, setToggled] = useState<ReadonlySet<number>>(new Set());
@@ -67,6 +68,22 @@ export default function LogViewer({
     atEnd.current = true;
     setIsAtEnd(true);
     if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
+  };
+
+  /** Keeps new lines from scrolling the log while its menu is open, which would close the menu. */
+  const hold = () => {
+    if (isHeld.current) return;
+    isHeld.current = true;
+
+    const release = (event: Event) => {
+      if (event instanceof KeyboardEvent && event.key.startsWith('Arrow')) return;
+      isHeld.current = false;
+      window.removeEventListener('click', release, true);
+      window.removeEventListener('keydown', release, true);
+      if (atEnd.current) scrollToEnd();
+    };
+    window.addEventListener('click', release, true);
+    window.addEventListener('keydown', release, true);
   };
 
   const isNearEnd = ({ scrollHeight, scrollTop, clientHeight }: HTMLElement) =>
@@ -115,8 +132,8 @@ export default function LogViewer({
   useLayoutEffect(() => {
     // A log that is complete opens at its start, even if all of it seemed to fit at first.
     if (follow && target === null && viewport.current && isNearEnd(viewport.current)) atEnd.current = true;
-    if (atEnd.current) scrollToEnd();
-    else if (viewport.current) setIsAtEnd(isNearEnd(viewport.current));
+    if (atEnd.current && !isHeld.current) scrollToEnd();
+    else if (viewport.current && !isHeld.current) setIsAtEnd(isNearEnd(viewport.current));
     // The size also changes when rows turn out to be taller than estimated.
   }, [totalSize]);
 
@@ -154,6 +171,7 @@ export default function LogViewer({
         ref={viewport}
         className='lectern-scroll'
         onScroll={onScroll}
+        onContextMenu={(event) => event.defaultPrevented && hold()}
         tabIndex={0}
         role='log'
         aria-live='off'

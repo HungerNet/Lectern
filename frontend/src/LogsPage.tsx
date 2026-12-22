@@ -4,21 +4,27 @@ import {
   faBookOpen,
   faBug,
   faChevronDown,
+  faChevronLeft,
+  faChevronRight,
   faDownload,
+  faEllipsis,
   faEyeSlash,
   faFileCircleXmark,
   faFilter,
   faPause,
   faPlay,
   faTextWidth,
+  type IconDefinition,
 } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { useLocalStorage } from '@mantine/hooks';
 import { useQuery } from '@tanstack/react-query';
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import classNames from 'classnames';
+import { type MouseEvent as ReactMouseEvent, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { z } from 'zod';
 import { httpErrorToHuman } from '@/api/axios.ts';
+import ActionBar from '@/elements/ActionBar.tsx';
 import ActionIcon from '@/elements/buttons/ActionIcon.tsx';
 import Button from '@/elements/buttons/Button.tsx';
 import CloseButton from '@/elements/buttons/CloseButton.tsx';
@@ -33,16 +39,19 @@ import Tooltip from '@/elements/overlays/Tooltip.tsx';
 import { downloadBlob } from '@/lib/download/download.ts';
 import { formatTimestamp } from '@/lib/format/time.ts';
 import { useUserSetting } from '@/lib/userSettings.ts';
+import { useKeyboardShortcuts } from '@/plugins/quick-actions/useKeyboardShortcuts.ts';
 import { useServerCan } from '@/plugins/usePermissions.ts';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import { useServerStore } from '@/stores/server.ts';
-import { downloadLog, getFiles, isAvailable } from './api.ts';
+import { runLastUndoEntry } from '@/stores/undoHistory.ts';
+import { downloadLogs, filesKey, getFiles, isAvailable, undoScope } from './api.ts';
 import CrashSummary from './CrashSummary.tsx';
+import DeleteDialog from './DeleteDialog.tsx';
 import FileList from './FileList.tsx';
 import { timeRange } from './lib/entry.ts';
 import { compileQuery, filterEntries, isFiltering, summarize, validFilter } from './lib/filter.ts';
-import { dateOf } from './lib/groups.ts';
-import { fileLabel, groupLabel } from './lib/labels.ts';
+import { isWrittenTo } from './lib/groups.ts';
+import { fullLabel } from './lib/labels.ts';
 import { findProblems, toQuery } from './lib/problems.ts';
 import { EMPTY_FILTER, type Entry, type Filter, type LogFile } from './lib/types.ts';
 import { type PageState, readUrl, writeUrl } from './lib/url.ts';
@@ -50,9 +59,12 @@ import LogViewer from './LogViewer.tsx';
 import ProblemsView from './ProblemsView.tsx';
 import SearchBar from './SearchBar.tsx';
 import SearchResults from './SearchResults.tsx';
+import SelectionActions from './SelectionActions.tsx';
 import translations from './translations.ts';
 import { useLog } from './useLog.ts';
+import { useLogMenu } from './useLogMenu.ts';
 import { useLogSearch } from './useLogSearch.ts';
+import { useSelection } from './useSelection.ts';
 
 const FILES_REFRESH_INTERVAL = 60_000;
 /** How long a crash is worth pointing out. */
@@ -86,9 +98,11 @@ export default function LogsPage() {
 
 function Logs({ server }: { server: string }) {
   const { t, tItem } = translations.useTranslations();
-  const { addToast } = useToast();
+  const { addPendingToast } = useToast();
   const canSeeAddresses = useServerCan('logs.read-ips');
   const canDownload = useServerCan('logs.download');
+  const canDelete = useServerCan('logs.delete');
+  const serverName = useServerStore((state) => state.server.name);
   const isOffline = useServerStore((state) => state.socketConnected && state.state === 'offline');
 
   const [params, setParams] = useSearchParams();
@@ -101,7 +115,10 @@ function Logs({ server }: { server: string }) {
   const [dismissedCrash, setDismissedCrash] = useLocalStorage({ key: `lectern-crash-${server}`, defaultValue: '' });
   const [live, setLive] = useState(true);
   const [choosing, setChoosing] = useState(false);
+  const focusSearchNext = useRef(false);
   const [downloading, setDownloading] = useState(false);
+  // The logs stay in the dialog while it closes.
+  const [deleting, setDeleting] = useState<{ files: LogFile[]; opened: boolean }>({ files: [], opened: false });
 
   // Where the user was in each step of the browser history, so that going back continues there.
   const places = useRef(new Map<string, number | null>());
@@ -109,7 +126,7 @@ function Logs({ server }: { server: string }) {
   const place = places.current.get(location.key) ?? null;
 
   const list = useQuery({
-    queryKey: ['server', server, 'lectern', 'files'],
+    queryKey: filesKey(server),
     queryFn: () => getFiles(server),
     refetchInterval: FILES_REFRESH_INTERVAL,
   });
@@ -122,7 +139,8 @@ function Logs({ server }: { server: string }) {
 
   const log = useLog(server, path, line, live);
   const entries = log.content?.entries ?? NO_ENTRIES;
-  const search = useLogSearch(server, files, filter, scope === 'all');
+  const selection = useSelection(files, path);
+  const search = useLogSearch(server, files, selection.files, filter, scope === 'all');
 
   // A start of the server moves the latest log to the archive.
   useEffect(() => {
@@ -154,9 +172,12 @@ function Logs({ server }: { server: string }) {
   const setFilter = (filter: Filter) =>
     // Filters apply to the log, so using one leaves the list of problems.
     update({ filter, line: null, view: 'log' }, { replace: view === 'log' });
+  const fileParam = (file: LogFile) => (file === defaultFile ? null : file.path);
   const openFile = (file: LogFile) => {
     setChoosing(false);
-    update({ file: file === defaultFile ? null : file.path, line: null, scope: 'file' });
+    selection.clear();
+    selection.startAt(file.path);
+    update({ file: fileParam(file), line: null, scope: 'file' });
   };
   const openLine = (line: number, file = page.file) => {
     // Pointing at lines of a log is not a step to go back from.
@@ -170,16 +191,75 @@ function Logs({ server }: { server: string }) {
   const rowActions = {
     onPlayer: (player: string) => setFilter({ ...filter, player }),
     onSource: (source: string) => setFilter({ ...filter, query: source, regex: false }),
+    onSearch: (query: string) => setFilter({ ...filter, query, regex: false }),
+  };
+  const linkOf = (file: string | null, line: number | null = null) => {
+    const search = writeUrl({ file, line, scope: 'file', view: 'log', filter: EMPTY_FILTER }).toString();
+    return `${window.location.origin}${location.pathname}${search && `?${search}`}`;
   };
 
-  const download = () => {
-    if (!path) return;
+  const download = (paths: string[]) => {
+    const [first] = paths;
+    const name = paths.length === 1 ? first.replace(/^.*\//, '').replace(/\.gz$/, '') : `${serverName} logs.zip`;
+    const pending = addPendingToast(t('viewer.preparing', {}));
+
     setDownloading(true);
-    downloadLog(server, path)
-      .then((blob) => downloadBlob(blob, path.replace(/^.*\//, '').replace(/\.gz$/, '')))
-      .catch((error) => addToast(httpErrorToHuman(error), 'error'))
+    downloadLogs(server, paths)
+      .then((blob) => {
+        downloadBlob(blob, name);
+        pending.settle();
+      })
+      .catch((error) => pending.settle(httpErrorToHuman(error), 'error'))
       .finally(() => setDownloading(false));
   };
+  const downloadFiles = (files: LogFile[]) => download(files.map((file) => file.path));
+
+  const askToDelete = (files: LogFile[]) => {
+    const inUse = !isOffline && files.every(isWrittenTo);
+    if (canDelete && files.length > 0 && !inUse) setDeleting({ files, opened: true });
+  };
+  const onDeleted = (paths: string[]) => {
+    selection.clear();
+    if (path && paths.includes(path)) update({ file: null, line: null, view: 'log' }, { replace: true });
+  };
+
+  const focusSearch = () => document.querySelector<HTMLInputElement>('.lectern-search-input input')?.focus();
+  const searchSelected = () => {
+    update({ scope: 'all', line: null, view: 'log' });
+    // A drawer gives the focus back to its button while it closes.
+    focusSearchNext.current = choosing;
+    if (choosing) setChoosing(false);
+    else focusSearch();
+  };
+
+  const openMenu = useLogMenu({
+    files,
+    current: scope === 'file' ? file : null,
+    selection,
+    running: !isOffline,
+    linkOf: (file) => linkOf(fileParam(file)),
+    onOpen: openFile,
+    onSearch: searchSelected,
+    onDownload: downloadFiles,
+    onDelete: askToDelete,
+  });
+
+  useKeyboardShortcuts({
+    shortcuts: [
+      {
+        id: 'files.deselectAll',
+        callback: () => {
+          // The same key closes a menu, which should be all it does then.
+          if (!document.querySelector('[role="menu"]')) selection.clear();
+        },
+      },
+      { id: 'files.delete', callback: () => askToDelete(selection.files) },
+    ],
+    enabled: selection.files.length > 0 && !deleting.opened,
+  });
+  useKeyboardShortcuts({
+    shortcuts: [{ id: 'general.undo', callback: () => void runLastUndoEntry(undoScope(server)) }],
+  });
 
   if (list.isPending) return <Spinner.Centered />;
   if (list.isError) {
@@ -193,11 +273,30 @@ function Logs({ server }: { server: string }) {
 
   const isCrash = file?.kind === 'crash';
   const isLive = live && log.canFollow;
-  const name = !file
-    ? path
-    : file.kind === 'latest' || file.kind === 'debug'
-      ? fileLabel(file, t)
-      : `${groupLabel(dateOf(file), t)} · ${fileLabel(file, t)}`;
+  const name = file ? fullLabel(file, t) : path;
+  // Debug logs repeat what the others say, so they are not a part of the story.
+  const story = files.filter((other) => (isCrash ? other.kind === 'crash' : !['crash', 'debug'].includes(other.kind)));
+  const position = file ? story.indexOf(file) : -1;
+  const older = position >= 0 ? story[position + 1] : undefined;
+  const newer = position > 0 ? story[position - 1] : undefined;
+  const step = (file: LogFile | undefined, icon: IconDefinition, label: 'files.older' | 'files.newer') => {
+    const name = file ? t(label, { name: fullLabel(file, t) }) : undefined;
+
+    return (
+      <Tooltip label={name} disabled={!file}>
+        <ActionIcon
+          size='sm'
+          variant='subtle'
+          color='gray'
+          disabled={!file}
+          aria-label={name}
+          onClick={() => file && openFile(file)}
+        >
+          <FontAwesomeIcon icon={icon} size='xs' />
+        </ActionIcon>
+      </Tooltip>
+    );
+  };
   const newestCrash = files.find((file) => file.kind === 'crash');
   const recentCrash =
     scope === 'file' &&
@@ -215,23 +314,60 @@ function Logs({ server }: { server: string }) {
       key={file?.kind === 'crash' ? 'crashes' : 'logs'}
       server={server}
       files={files}
-      selected={scope === 'all' ? null : file}
+      current={scope === 'all' ? null : file}
+      selection={selection}
       running={!isOffline}
-      onSelect={openFile}
+      hrefOf={(file) =>
+        `${location.pathname}?${writeUrl({ ...page, file: fileParam(file), line: null, scope: 'file' })}`
+      }
+      onOpen={openFile}
+      onMenu={openMenu}
+      onDelete={(file) => askToDelete(selection.files.length > 0 ? selection.files : [file])}
+    />
+  );
+  const isSelecting = selection.files.length > 0;
+  const selectionActions = (
+    <SelectionActions
+      files={selection.files}
+      downloading={downloading}
+      onSearch={scope === 'file' ? searchSelected : null}
+      onDownload={() => downloadFiles(selection.files)}
+      onDelete={() => askToDelete(selection.files)}
+      onClear={selection.clear}
     />
   );
 
   return (
-    <div className='lectern'>
+    <div className={classNames('lectern', isSelecting && 'lectern-selecting')}>
       <aside className='lectern-sidebar'>{fileList}</aside>
-      <Drawer opened={choosing} onClose={() => setChoosing(false)} title={t('files.title', {})} size='xs'>
+      <Drawer
+        opened={choosing}
+        onClose={() => setChoosing(false)}
+        onExitTransitionEnd={() => {
+          if (focusSearchNext.current) focusSearch();
+          focusSearchNext.current = false;
+        }}
+        title={t('files.title', {})}
+        size='xs'
+        classNames={{ content: 'lectern-drawer', body: 'lectern-drawer-body' }}
+      >
         {fileList}
+        {isSelecting && <div className='lectern-drawer-actions'>{selectionActions}</div>}
       </Drawer>
+      {/* The list in the drawer covers this one and has the same actions below it. */}
+      <ActionBar opened={isSelecting && !choosing}>{selectionActions}</ActionBar>
+      <DeleteDialog
+        {...deleting}
+        running={!isOffline}
+        onClose={() => setDeleting({ ...deleting, opened: false })}
+        onDeleted={onDeleted}
+      />
 
       <div className='lectern-main'>
         <SearchBar
           scope={scope}
           filter={filter}
+          selected={selection.files.length}
           summary={isCounted ? summary : null}
           hasChips={scope === 'all' || !isCrash}
           onScope={(scope) => update({ scope, line: null, view: 'log' })}
@@ -266,6 +402,12 @@ function Logs({ server }: { server: string }) {
               <strong className='lectern-name' title={path}>
                 {name}
               </strong>
+              {position >= 0 && story.length > 1 && (
+                <span className='lectern-steps lectern-wide'>
+                  {step(older, faChevronLeft, 'files.older')}
+                  {step(newer, faChevronRight, 'files.newer')}
+                </span>
+              )}
               {range && !log.content?.cut_start && !log.content?.cut_end && (
                 <span className='lectern-range'>
                   {log.canFollow ? t('viewer.since', { time: range.start }) : t('viewer.range', range)}
@@ -374,13 +516,27 @@ function Logs({ server }: { server: string }) {
           {scope === 'file' && canDownload && !log.error && (
             <Tooltip label={t('viewer.download', {})}>
               <ActionIcon
+                className='lectern-wide'
                 size='md'
                 variant='default'
                 aria-label={t('viewer.download', {})}
                 loading={downloading}
-                onClick={download}
+                onClick={() => download([path])}
               >
                 <FontAwesomeIcon icon={faDownload} size='sm' />
+              </ActionIcon>
+            </Tooltip>
+          )}
+          {scope === 'file' && file && (
+            <Tooltip label={t('viewer.more', {})}>
+              <ActionIcon
+                size='md'
+                variant='default'
+                aria-label={t('files.actions', { name })}
+                aria-haspopup='menu'
+                onClick={(event: ReactMouseEvent) => openMenu(event, file)}
+              >
+                <FontAwesomeIcon icon={faEllipsis} size='sm' />
               </ActionIcon>
             </Tooltip>
           )}
@@ -406,6 +562,9 @@ function Logs({ server }: { server: string }) {
             {...rowActions}
             search={search}
             files={files}
+            selected={selection.files.length}
+            linkOf={linkOf}
+            onMenu={openMenu}
             pattern={pattern}
             wrap={wrap}
             place={place}
@@ -486,6 +645,7 @@ function Logs({ server }: { server: string }) {
                 place={place}
                 currentPlace={currentPlace}
                 onLine={(line) => openLine(line)}
+                linkOf={(line) => linkOf(page.file, line)}
               />
             )}
           </>

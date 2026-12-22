@@ -28,12 +28,19 @@ type SearchState = Omit<LogSearch, 'active' | 'stop'>;
 const IDLE: SearchState = { results: [], incomplete: [], done: 0, total: 0, running: false, error: null };
 
 /** Searches logs from newest to oldest, a few at a time, so that results appear while it runs. */
-export function useLogSearch(server: string, files: LogFile[], filter: Filter, enabled: boolean): LogSearch {
+export function useLogSearch(
+  server: string,
+  files: LogFile[],
+  /** Searches only these, or everything if none are selected. */
+  selected: LogFile[],
+  filter: Filter,
+  enabled: boolean,
+): LogSearch {
   const [state, setState] = useState(IDLE);
   const [stopped, setStopped] = useState<string | null>(null);
   const finished = useRef({ key: '', at: 0 });
   const active = isFiltering(filter) && compileQuery(filter) !== undefined;
-  const key = JSON.stringify([server, filter]);
+  const key = JSON.stringify([server, filter, selected.map((file) => file.path)]);
 
   // Searching for the same again later should start over.
   useEffect(() => {
@@ -46,7 +53,8 @@ export function useLogSearch(server: string, files: LogFile[], filter: Filter, e
 
     const controller = new AbortController();
     // Debug logs repeat what the other logs say.
-    const paths = files.filter((file) => file.kind !== 'debug').map((file) => file.path);
+    const searched = selected.length > 0 ? selected : files.filter((file) => file.kind !== 'debug');
+    const paths = searched.map((file) => file.path);
 
     finished.current.key = '';
     setState({ ...IDLE, total: paths.length, running: true });

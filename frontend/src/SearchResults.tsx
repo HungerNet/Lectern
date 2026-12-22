@@ -1,18 +1,19 @@
 import { faMagnifyingGlass } from '@fortawesome/free-solid-svg-icons';
-import { type RefObject, useLayoutEffect, useRef, useState } from 'react';
+import { type MouseEvent as ReactMouseEvent, type RefObject, useLayoutEffect, useRef, useState } from 'react';
 import Button from '@/elements/buttons/Button.tsx';
 import EmptyState from '@/elements/feedback/EmptyState.tsx';
 import ErrorState from '@/elements/feedback/ErrorState.tsx';
 import type { LogFile } from './lib/types.ts';
-import { dateOf } from './lib/groups.ts';
-import { fileLabel, groupLabel } from './lib/labels.ts';
+import { fullLabel } from './lib/labels.ts';
 import LogRow, { type RowActions } from './LogRow.tsx';
 import translations from './translations.ts';
 import { type LogSearch, MAX_RESULTS } from './useLogSearch.ts';
 
-interface Props extends Omit<RowActions, 'onLine'> {
+interface Props extends Omit<RowActions, 'onLine' | 'linkOf'> {
   search: LogSearch;
   files: LogFile[];
+  /** How many logs are searched because they are selected, or 0 to search all of them. */
+  selected: number;
   pattern?: RegExp | null;
   wrap: boolean;
   /** How far the results were scrolled when the user left them, to return there. */
@@ -20,18 +21,23 @@ interface Props extends Omit<RowActions, 'onLine'> {
   currentPlace: RefObject<number | null>;
   onOpen: (file: string, line?: number) => void;
   onClear: () => void;
+  linkOf: (file: string, line: number) => string;
+  onMenu: (event: ReactMouseEvent, file: LogFile) => void;
 }
 
 /** What was found in all logs, grouped by log. */
 export default function SearchResults({
   search,
   files,
+  selected,
   pattern,
   wrap,
   place,
   currentPlace,
   onOpen,
   onClear,
+  linkOf,
+  onMenu,
   ...actions
 }: Props) {
   const { t, tItem } = translations.useTranslations();
@@ -50,8 +56,8 @@ export default function SearchResults({
         <EmptyState
           flush
           icon={faMagnifyingGlass}
-          title={t('search.prompt', {})}
-          description={t('search.promptDescription', {})}
+          title={selected > 0 ? t('menu.searchIn', { logs: tItem('log', selected) }) : t('search.prompt', {})}
+          description={t(selected > 0 ? 'search.promptSelected' : 'search.promptDescription', {})}
         />
       </div>
     );
@@ -89,13 +95,9 @@ export default function SearchResults({
 
           return (
             <section key={result.file}>
-              <h3 className='lectern-result-file'>
+              <h3 className='lectern-result-file' onContextMenu={(event) => file && onMenu(event, file)}>
                 <button type='button' className='lectern-link' title={result.file} onClick={() => onOpen(result.file)}>
-                  {!file
-                    ? result.file
-                    : file.kind === 'latest'
-                      ? fileLabel(file, t)
-                      : `${groupLabel(dateOf(file), t)} · ${fileLabel(file, t)}`}
+                  {file ? fullLabel(file, t) : result.file}
                 </button>
                 <span className='lectern-file-info'>
                   {result.total > result.matches.length
@@ -116,6 +118,7 @@ export default function SearchResults({
                     filtered
                     expanded={toggled.has(key)}
                     onLine={(line) => onOpen(result.file, line)}
+                    linkOf={(line) => linkOf(result.file, line)}
                     onToggle={() =>
                       setToggled((toggled) => {
                         const next = new Set(toggled);

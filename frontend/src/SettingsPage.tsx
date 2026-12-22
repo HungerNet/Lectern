@@ -20,6 +20,7 @@ const PERMISSIONS = [
   ['logs.read', 'settings.read'],
   ['logs.read-ips', 'settings.readIps'],
   ['logs.download', 'settings.download'],
+  ['logs.delete', 'settings.delete'],
 ] as const;
 
 export default function SettingsPage() {

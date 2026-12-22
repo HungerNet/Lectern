@@ -96,6 +96,12 @@ impl LogPath {
             .to_owned()
     }
 
+    /// Whether a running server writes to this log. It would go on writing to a deleted log, so
+    /// everything up to its next start would be lost.
+    pub fn is_written_to(&self) -> bool {
+        self.kind == LogKind::Latest || self.name == "debug.log"
+    }
+
     /// The date and sequence number log4j puts in the name of a rotated log.
     pub fn date(&self) -> (Option<NaiveDate>, u32) {
         let Some(found) = DATE.captures(&self.name) else {
@@ -131,6 +137,28 @@ mod tests {
         );
         assert_eq!(kind("proxy.log.0"), Some(LogKind::Latest));
         assert_eq!(kind("proxy.log.3"), Some(LogKind::Archive));
+    }
+
+    #[test]
+    fn knows_which_logs_are_in_use() {
+        let is_written_to = |path| LogPath::parse(path).unwrap().is_written_to();
+
+        for path in [
+            "logs/latest.log",
+            "logs/debug.log",
+            "server.log",
+            "proxy.log.0",
+        ] {
+            assert!(is_written_to(path), "{path}");
+        }
+        for path in [
+            "logs/2026-12-01-3.log.gz",
+            "logs/debug-1.log.gz",
+            "crash-reports/crash-2026-12-01_10.11.12-server.txt",
+            "proxy.log.1",
+        ] {
+            assert!(!is_written_to(path), "{path}");
+        }
     }
 
     #[test]

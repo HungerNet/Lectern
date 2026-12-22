@@ -5,6 +5,7 @@ import { timeRange, toText } from '../frontend/src/lib/entry.ts';
 import { compileQuery, filterEntries, findInTrace, summarize, validFilter } from '../frontend/src/lib/filter.ts';
 import { groupFiles } from '../frontend/src/lib/groups.ts';
 import { findProblems, toQuery } from '../frontend/src/lib/problems.ts';
+import { addRange, toggle, toggleGroup } from '../frontend/src/lib/selection.ts';
 import { highlight, markPlayer, parseColors } from '../frontend/src/lib/text.ts';
 import { EMPTY_FILTER, type Entry, type LogFile } from '../frontend/src/lib/types.ts';
 import { readUrl, writeUrl } from '../frontend/src/lib/url.ts';
@@ -230,4 +231,17 @@ test('searches for a problem without the numbers in it', () => {
     entry(2, 'Lost 3 of 4', { level: 'warn' }),
   ]).map(toQuery);
   assert.deepEqual(queries, ['Overloaded? Running', 'Lost 3 of 4']);
+});
+
+test('selects logs like files', () => {
+  const list = ['a', 'b', 'c', 'd', 'e'];
+
+  assert.deepEqual(toggle(['a'], 'b'), ['a', 'b']);
+  assert.deepEqual(toggle(['a', 'b'], 'a'), ['b']);
+  assert.deepEqual(addRange(['a'], list, 'b', 'd'), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(addRange(['c'], list, 'd', 'b'), ['c', 'b', 'd']);
+  assert.deepEqual(addRange([], list, 'deleted', 'd'), ['d']);
+  assert.deepEqual(addRange(['a'], list, 'a', 'deleted'), ['a']);
+  assert.deepEqual(toggleGroup(['a', 'b'], ['b', 'c']), ['a', 'b', 'c']);
+  assert.deepEqual(toggleGroup(['a', 'b', 'c'], ['b', 'c']), ['a']);
 });

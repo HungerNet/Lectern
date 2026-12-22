@@ -1,5 +1,5 @@
 run: true
-version: '1.0-alpha.2'
+version: '1.0-alpha.3'
 description: |
   - Edit and delete single lines, with the new permission `logs.edit`. Works in compressed logs too, and Undo brings the old lines back.
   - Select lines by dragging over their numbers, with Ctrl and Shift, or by tapping on a phone. Copy, edit, or delete them together.

@@ -1,5 +1,5 @@
 run: true
-version: '1.0-alpha.1'
+version: '1.0-alpha.2'
 description: |
   - Delete logs, with the new permission `logs.delete`. They go to the trash of the server if it has one, and Undo brings them back. The log a running server writes to is protected.
   - Select logs like files: drag a box around them, or use the checkboxes, Ctrl, and Shift. Search in just those logs, download them as a ZIP archive, or delete them.

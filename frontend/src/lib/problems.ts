@@ -63,6 +63,16 @@ const normalize = (text: string) =>
     .replace(/@[0-9a-f]{4,}\b/gi, '@#')
     .replace(/-?\d+(?:[.,:]\d+)*/g, '#');
 
+/** What to search for to find every time a problem happened: its longest part that stays the same. */
+export function toQuery({ message }: Problem): string {
+  const parts = normalize(message)
+    .split('#')
+    .map((part) => part.trim());
+  const longest = parts.reduce((longest, part) => (part.length > longest.length ? part : longest));
+
+  return (longest.length >= 8 ? longest : message).slice(0, 200);
+}
+
 export function findProblems(entries: Entry[]): Problem[] {
   const problems = new Map<string, Problem>();
 

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseCrash } from '../frontend/src/lib/crash.ts';
-import { compileQuery, filterEntries, isOnlyInTrace, summarize } from '../frontend/src/lib/filter.ts';
+import { timeRange, toText } from '../frontend/src/lib/entry.ts';
+import { compileQuery, filterEntries, findInTrace, summarize, validFilter } from '../frontend/src/lib/filter.ts';
 import { groupFiles } from '../frontend/src/lib/groups.ts';
-import { findProblems } from '../frontend/src/lib/problems.ts';
-import { highlight, parseColors } from '../frontend/src/lib/text.ts';
+import { findProblems, toQuery } from '../frontend/src/lib/problems.ts';
+import { highlight, markPlayer, parseColors } from '../frontend/src/lib/text.ts';
 import { EMPTY_FILTER, type Entry, type LogFile } from '../frontend/src/lib/types.ts';
 import { readUrl, writeUrl } from '../frontend/src/lib/url.ts';
 
@@ -37,6 +38,12 @@ test('filters like the backend', () => {
   assert.deepEqual(search({ player: 'Steve', events: ['chat'] }), [2]);
   assert.deepEqual(search({ levels: ['error'] }), [4]);
   assert.equal(compileQuery({ ...EMPTY_FILTER, query: '(', regex: true }), undefined);
+});
+
+test('ignores an expression that is not finished', () => {
+  const filter = { ...EMPTY_FILTER, query: '(', regex: true, player: 'Steve' };
+  assert.deepEqual(validFilter(filter), { ...filter, query: '' });
+  assert.equal(validFilter({ ...filter, query: '(a)' }).query, '(a)');
 });
 
 test('summarizes a log', () => {
@@ -184,10 +191,43 @@ test('keeps the page state in the URL', () => {
 test('finds every match with a pattern that was used before', () => {
   const pattern = compileQuery({ ...EMPTY_FILTER, query: 'shop' });
   const [first] = [entry(1, 'a shop', { trace: ['at Shop.open'] })];
-  assert.equal(isOnlyInTrace(first, pattern), false);
-  assert.equal(isOnlyInTrace({ ...first, message: 'oops' }, pattern), true);
+  assert.equal(findInTrace(first, pattern), undefined);
+  assert.equal(findInTrace({ ...first, message: 'oops' }, pattern), 'at Shop.open');
   assert.deepEqual(
     highlight([{ text: 'shop' }], pattern).map(({ highlighted }) => highlighted),
     [true],
   );
+});
+
+test('marks the player an entry is about', () => {
+  assert.deepEqual(markPlayer([{ text: 'Steve joined' }], 'Steve'), [
+    { text: 'Steve', player: true },
+    { text: ' joined' },
+  ]);
+  assert.deepEqual(markPlayer([{ text: '<' }, { text: 'Steve', style: { bold: true } }], 'Steve'), [
+    { text: '<' },
+    { text: 'Steve', style: { bold: true }, player: true },
+  ]);
+  assert.deepEqual(markPlayer([{ text: 'Done' }], undefined), [{ text: 'Done' }]);
+});
+
+test('says when a log starts and ends', () => {
+  const at = (line: number, time?: string) => entry(line, 'text', { time });
+  assert.deepEqual(timeRange([at(1), at(2, '09:05:10'), at(3, '10:00:00'), at(4)]), { start: '09:05', end: '10:00' });
+  assert.equal(timeRange([at(1)]), null);
+});
+
+test('copies an entry with its stack trace', () => {
+  assert.equal(
+    toText(entry(1, 'Oops', { time: '09:05:10', level: 'error', source: 'Shop', trace: ['\tat Shop.open'] })),
+    '[09:05:10] [ERROR] [Shop] Oops\n\tat Shop.open',
+  );
+});
+
+test('searches for a problem without the numbers in it', () => {
+  const queries = findProblems([
+    entry(1, 'Overloaded? Running 2050ms or 41 ticks behind', { level: 'warn' }),
+    entry(2, 'Lost 3 of 4', { level: 'warn' }),
+  ]).map(toQuery);
+  assert.deepEqual(queries, ['Overloaded? Running', 'Lost 3 of 4']);
 });

@@ -12,6 +12,15 @@ export function toDateKey(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
+/** The time in the name of a crash report, which is in the time zone of the server like its log. */
+export const crashTimeOf = (file: LogFile) =>
+  file.kind === 'crash'
+    ? (file.name
+        .match(/_(\d{2})\.(\d{2})\.\d{2}/)
+        ?.slice(1)
+        .join(':') ?? null)
+    : null;
+
 export const dateOf = (file: LogFile) => file.date ?? toDateKey(new Date(file.modified));
 
 /** Groups files by day. Expects them sorted from newest to oldest, as the backend returns them. */

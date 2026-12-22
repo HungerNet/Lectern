@@ -1,47 +1,39 @@
-import type { ReactNode } from 'react';
-import {
-  faArrowRightFromBracket,
-  faArrowRightToBracket,
-  faChevronDown,
-  faChevronRight,
-  faComment,
-  faPowerOff,
-  faSkull,
-  faTerminal,
-  faTrophy,
-} from '@fortawesome/free-solid-svg-icons';
+import { faChevronDown, faChevronRight, faCopy } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import classNames from 'classnames';
+import ActionIcon from '@/elements/buttons/ActionIcon.tsx';
+import Button from '@/elements/buttons/Button.tsx';
+import { handleRawCopyToClipboard } from '@/lib/clipboard/copy.ts';
 import { redactConsoleLine } from '@/lib/network/redact.ts';
-import type { Entry, EventKind } from './lib/types.ts';
+import { useRedactAddresses } from '@/plugins/privacy/useRedactAddresses.ts';
+import { useToast } from '@/providers/ToastProvider.tsx';
+import type { Entry } from './lib/types.ts';
+import { EVENT_ICONS } from './icons.ts';
 import { CRASH_SECTION } from './lib/crash.ts';
+import { toText } from './lib/entry.ts';
+import { findInTrace } from './lib/filter.ts';
 import LogText from './LogText.tsx';
 import translations from './translations.ts';
 
 const STACK_FRAME = /^\s+(?:at |\.\.\. \d+ more)/;
 
-const EVENT_ICONS: Record<EventKind, typeof faComment> = {
-  chat: faComment,
-  command: faTerminal,
-  join: faArrowRightToBracket,
-  leave: faArrowRightFromBracket,
-  death: faSkull,
-  advancement: faTrophy,
-  lifecycle: faPowerOff,
-};
+/** What a click in a row does, the same in a log and in search results. */
+export interface RowActions {
+  /** Links to a line, or shows it in its log when only a selection of lines is visible. */
+  onLine: (line: number) => void;
+  onPlayer: (player: string) => void;
+  onSource: (source: string) => void;
+}
 
-interface Props {
+interface Props extends RowActions {
   entry: Entry;
   pattern?: RegExp | null;
   wrap: boolean;
   expanded: boolean;
   selected?: boolean;
-  /** Hides addresses because the user chose so, not because of missing permissions. */
-  redact: boolean;
-  lineLabel: string;
-  onLine: (line: number) => void;
+  /** Whether the lines around this one are not visible. */
+  filtered: boolean;
   onToggle: (line: number) => void;
-  actions?: ReactNode;
 }
 
 export default function LogRow({
@@ -50,17 +42,23 @@ export default function LogRow({
   wrap,
   expanded,
   selected = false,
-  redact,
-  lineLabel,
+  filtered,
   onLine,
+  onPlayer,
+  onSource,
   onToggle,
-  actions,
 }: Props) {
   const { t, tItem } = translations.useTranslations();
+  const { addToast } = useToast();
+  // Hides addresses because the user chose so, not because of missing permissions.
+  const [redact] = useRedactAddresses();
   const visible = (text: string) => (redact ? redactConsoleLine(text) : text);
+
   const message = visible(entry.message);
   // Color codes could split an address, so a redacted message loses its colors.
   const styled = message === entry.message ? entry.styled : undefined;
+  const { source, player } = entry;
+  const snippet = expanded ? undefined : findInTrace(entry, pattern);
 
   return (
     <div
@@ -70,10 +68,16 @@ export default function LogRow({
         entry.event && `lectern-row-${entry.event}`,
         !entry.level && CRASH_SECTION.test(entry.message) && 'lectern-row-section',
         wrap && 'lectern-row-wrap',
+        filtered && 'lectern-row-filtered',
         selected && 'lectern-row-selected',
       )}
     >
-      <button type='button' className='lectern-line' title={lineLabel} onClick={() => onLine(entry.line)}>
+      <button
+        type='button'
+        className='lectern-line'
+        title={t(filtered ? 'viewer.showLine' : 'viewer.selectLine', { line: entry.line })}
+        onClick={() => onLine(entry.line)}
+      >
         {entry.line}
       </button>
       {entry.time && (
@@ -89,38 +93,68 @@ export default function LogRow({
             title={t(`event.${entry.event}`, {})}
           />
         )}
-        {entry.source && (
-          <span className='lectern-source'>
-            <LogText text={visible(entry.source)} pattern={pattern} />
-          </span>
+        {source && (
+          <button
+            type='button'
+            className='lectern-link lectern-source'
+            title={t('viewer.searchSource', { name: source })}
+            onClick={() => onSource(source)}
+          >
+            <LogText text={visible(source)} pattern={pattern} />
+          </button>
         )}
         <span className={classNames('lectern-message', STACK_FRAME.test(entry.message) && 'lectern-frame')}>
-          <LogText text={message} styled={styled} pattern={pattern} />
+          <LogText
+            text={message}
+            styled={styled}
+            pattern={pattern}
+            player={player}
+            playerLabel={player && t('viewer.filterPlayer', { name: player })}
+            onPlayer={onPlayer}
+          />
         </span>
         {!!entry.trace?.length && (
-          <>
-            <button
-              type='button'
-              className='lectern-toggle'
-              aria-expanded={expanded}
-              onClick={() => onToggle(entry.line)}
-            >
-              <FontAwesomeIcon icon={expanded ? faChevronDown : faChevronRight} size='xs' />{' '}
-              {expanded ? t('viewer.hide', {}) : tItem('more', entry.trace.length)}
-            </button>
-            {expanded && (
-              <div className='lectern-trace'>
-                {entry.trace.map((line, index) => (
-                  <div key={index} className={STACK_FRAME.test(line) ? 'lectern-frame' : undefined}>
-                    <LogText text={visible(line) || ' '} pattern={pattern} />
-                  </div>
-                ))}
+          <button
+            type='button'
+            className='lectern-toggle'
+            aria-expanded={expanded}
+            onClick={() => onToggle(entry.line)}
+          >
+            <FontAwesomeIcon icon={expanded ? faChevronDown : faChevronRight} size='xs' />{' '}
+            {expanded ? t('viewer.hide', {}) : tItem('more', entry.trace.length)}
+          </button>
+        )}
+        {snippet && (
+          <div className='lectern-trace lectern-snippet'>
+            <LogText text={visible(snippet.trim())} pattern={pattern} />
+          </div>
+        )}
+        {expanded && entry.trace && (
+          <div className='lectern-trace'>
+            {entry.trace.map((line, index) => (
+              <div key={index} className={STACK_FRAME.test(line) ? 'lectern-frame' : undefined}>
+                <LogText text={visible(line) || ' '} pattern={pattern} />
               </div>
-            )}
-          </>
+            ))}
+          </div>
         )}
       </div>
-      {actions}
+      <div className='lectern-actions'>
+        {filtered && (
+          <Button size='compact-xs' variant='default' onClick={() => onLine(entry.line)}>
+            {t('viewer.showInLog', {})}
+          </Button>
+        )}
+        <ActionIcon
+          variant='default'
+          size='sm'
+          aria-label={t('viewer.copy', {})}
+          title={t('viewer.copy', {})}
+          onClick={() => handleRawCopyToClipboard(visible(toText(entry)), addToast)}
+        >
+          <FontAwesomeIcon icon={faCopy} size='xs' />
+        </ActionIcon>
+      </div>
     </div>
   );
 }

@@ -183,6 +183,11 @@ fn parse_head(number: u64, raw: &str, plain: &str) -> Option<Entry> {
     })
 }
 
+/// The time in front of a line, in the time zone of the server.
+pub fn time_of(line: &Line) -> Option<String> {
+    parse_head(line.number, &line.text, &strip_colors(&line.text))?.time
+}
+
 /// Groups lines into entries as they arrive.
 pub struct Assembler {
     /// Crash reports have no log lines, so each of their lines is an entry.
@@ -399,6 +404,23 @@ mod tests {
         assert_eq!(entry.message, "[Not Secure] <Steve> hi there");
         assert_eq!(entry.event, Some(EventKind::Chat));
         assert_eq!(entry.player.as_deref(), Some("Steve"));
+    }
+
+    #[test]
+    fn reads_the_time_of_a_line() {
+        let times: Vec<_> =
+            lines("[09:05:00] [ServerMain/INFO]: Hi\n\u{1b}[32m[09:06:00 INFO]: Hi\nno time here")
+                .iter()
+                .map(time_of)
+                .collect();
+        assert_eq!(
+            times,
+            [
+                Some("09:05:00".to_owned()),
+                Some("09:06:00".to_owned()),
+                None
+            ]
+        );
     }
 
     #[test]

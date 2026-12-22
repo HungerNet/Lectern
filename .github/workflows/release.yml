@@ -136,6 +136,7 @@ jobs:
             raise SystemExit(f"Extension archive is missing required paths: {sorted(missing)}")
 
           print(f"Created {archive_path} with Cargo version {cargo_version}.")
+          PY
 
       - name: Commit version bump
         if: ${{ env.RUN == 'true' }}

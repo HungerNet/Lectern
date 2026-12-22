@@ -42,13 +42,17 @@ const MAX_SCAN_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_LIVE_BYTES: u64 = 60 * 1024 * 1024;
 const MAX_TAIL_LINES: u64 = 5_000;
 const BUFFER_BYTES: usize = 64 * 1024;
+const MAX_STARTS: usize = 20;
+/// A log names its start within its first lines, so there is no need to read further.
+const MAX_START_BYTES: u64 = 16 * 1024;
 
-/// Bounds how many logs are searched at once across the whole panel.
+/// Bounds how many logs are searched or opened for their start at once across the whole panel.
 static SEARCH_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
 pub fn server_router(router: OpenApiRouter<State>) -> OpenApiRouter<State> {
     router
         .route("/lectern/files", get(list_files))
+        .route("/lectern/starts", post(read_starts))
         .route("/lectern/content", get(read_content))
         .route("/lectern/tail", get(read_tail))
         .route("/lectern/search", post(search_files))
@@ -485,6 +489,55 @@ fn read_tail_lines(content: &str, start: u64) -> Vec<Line> {
             })
         })
         .collect()
+}
+
+#[derive(Deserialize)]
+struct StartsPayload {
+    files: Vec<String>,
+}
+
+/// Reads when logs begin, which only the logs themselves say. Their modification time is when they
+/// were archived, and is in the time zone of the user instead of the server.
+async fn read_starts(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    shared::Payload(payload): shared::Payload<StartsPayload>,
+) -> ApiResponseResult {
+    let mut access = LogAccess::new(&state, &permissions, server).await?;
+    if payload.files.is_empty() || payload.files.len() > MAX_STARTS {
+        return ApiResponse::error("ask for between 1 and 20 logs at a time").ok();
+    }
+    let logs = payload
+        .files
+        .iter()
+        .map(|file| access.resolve(file))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let access = &access;
+    let starts: Vec<Option<String>> = futures_util::stream::iter(logs)
+        .map(|log| async move {
+            let _permit = SEARCH_PERMITS.acquire().await;
+            let contents = access.open(&log).await.ok()?;
+            let mut reader = LineReader::new(BufReader::new(contents), MAX_START_BYTES);
+
+            while let Ok(Some(line)) = reader.next_line().await {
+                if let Some(time) = parser::time_of(&line) {
+                    return Some(time);
+                }
+            }
+            None
+        })
+        .buffered(4)
+        .collect()
+        .await;
+
+    #[derive(Serialize)]
+    struct Response {
+        starts: Vec<Option<String>>,
+    }
+
+    ApiResponse::new_serialized(Response { starts }).ok()
 }
 
 #[derive(Deserialize)]

@@ -10,6 +10,8 @@ export interface Segment {
   text: string;
   style?: TextStyle;
   highlighted?: boolean;
+  /** Set for the name of the player the entry is about. */
+  player?: boolean;
 }
 
 /** Named colors come from CSS, so that they stay readable on light and dark themes. */
@@ -116,6 +118,25 @@ export function parseColors(text: string): Segment[] {
   push(text.length);
 
   return segments;
+}
+
+/** Sets the first mention of a player apart from the text around it. */
+export function markPlayer(segments: Segment[], player: string | undefined): Segment[] {
+  if (!player) return segments;
+  const index = segments.findIndex((segment) => segment.text.includes(player));
+  if (index === -1) return segments;
+
+  const segment = segments[index];
+  const start = segment.text.indexOf(player);
+  const end = start + player.length;
+
+  return [
+    ...segments.slice(0, index),
+    { ...segment, text: segment.text.slice(0, start) },
+    { ...segment, text: player, player: true },
+    { ...segment, text: segment.text.slice(end) },
+    ...segments.slice(index + 1),
+  ].filter(({ text }) => text !== '');
 }
 
 /** Marks what `pattern` matches, also where a match spans several colors. */

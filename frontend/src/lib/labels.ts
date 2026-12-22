@@ -31,6 +31,3 @@ export function fileLabel(file: LogFile, t: Translate): string {
 
   return file.index > 0 ? t('files.numbered', { index: file.index }) : t('files.single', {});
 }
-
-export const formatTime = (timestamp: string) =>
-  new Date(timestamp).toLocaleTimeString(getTranslations().language, { hour: 'numeric', minute: '2-digit' });

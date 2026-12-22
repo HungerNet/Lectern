@@ -5,12 +5,15 @@ A log viewer for Minecraft servers on [Calagopus](https://github.com/calagopus/p
 ## Features
 
 - **Readable logs.** Levels, plugins, and players stand out, Minecraft and console color codes are shown as colors, and stack traces fold into one line.
-- **All logs in one place.** The current log, archived `.log.gz` files, and crash reports, grouped by day.
-- **Search.** Look through the open log or all logs at once, with plain text or a regular expression. Click the number of a line to see what happened around it.
-- **Filters.** Errors, warnings, chat, commands, joins, leaves, deaths, advancements, and single players.
+- **All logs in one place.** The current log, archived `.log.gz` files, and crash reports, grouped by day with the time each one starts. A calendar jumps to a day.
+- **Search.** Look through the open log or all logs at once, with plain text or a regular expression. **Show in log** opens a match with everything that happened around it, and **Back to results** returns to the same spot. <kbd>Ctrl</kbd> + <kbd>F</kbd> jumps to the search.
+- **Filters.** Errors, warnings, chat, commands, joins, leaves, deaths, advancements, restarts, and single players. Click a player or plugin in the log to filter by it.
 - **Live updates.** The current log follows the server and can be paused.
-- **Problems.** Repeated errors and warnings are grouped and counted, with the plugin or mod that likely caused them.
+- **Problems.** Repeated errors and warnings are grouped and counted, with the plugin or mod that likely caused them. A new crash report is pointed out above the current log.
+- **Phones.** Everything works on small screens too.
 - **Links.** The address of the page contains the log, line, and filters, so it can be shared with anyone who may read the logs.
+
+Times are shown as they are in the logs, which is the time zone of the server.
 
 Supported files are `logs/*.log`, `logs/*.log.gz`, `crash-reports/*.txt`, and the logs that Velocity, BungeeCord, and old Minecraft versions write to the server root (`proxy.log.0`, `server.log`).
 

@@ -1,20 +1,26 @@
-import { faCircleCheck, faCircleXmark, faTriangleExclamation } from '@fortawesome/free-solid-svg-icons';
+import { faCircleCheck, faCircleXmark, faCopy, faTriangleExclamation } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
+import ActionIcon from '@/elements/buttons/ActionIcon.tsx';
 import Button from '@/elements/buttons/Button.tsx';
 import Badge from '@/elements/data-display/Badge.tsx';
 import EmptyState from '@/elements/feedback/EmptyState.tsx';
+import { handleRawCopyToClipboard } from '@/lib/clipboard/copy.ts';
 import { redactConsoleLine } from '@/lib/network/redact.ts';
 import { useRedactAddresses } from '@/plugins/privacy/useRedactAddresses.ts';
+import { useToast } from '@/providers/ToastProvider.tsx';
 import type { Problem } from './lib/problems.ts';
+import { toText } from './lib/entry.ts';
 import translations from './translations.ts';
 
 interface Props {
   problems: Problem[];
   onShow: (line: number) => void;
+  onShowAll: (problem: Problem) => void;
 }
 
-export default function ProblemsView({ problems, onShow }: Props) {
+export default function ProblemsView({ problems, onShow, onShowAll }: Props) {
   const { t, tItem } = translations.useTranslations();
+  const { addToast } = useToast();
   const [redact] = useRedactAddresses();
   const visible = (text: string) => (redact ? redactConsoleLine(text) : text);
 
@@ -51,7 +57,7 @@ export default function ProblemsView({ problems, onShow }: Props) {
                   {t('problems.from', { name: problem.culprit })}
                 </Badge>
               )}
-              {problem.count > 1 && <span>{t('problems.repeated', { times: tItem('time', problem.count) })}</span>}
+              {problem.count > 1 && <strong>{t('problems.repeated', { times: tItem('time', problem.count) })}</strong>}
               {problem.first.time && (
                 <span>
                   {t(problem.count > 1 ? 'problems.firstSeen' : 'problems.seen', { time: problem.first.time })}
@@ -62,9 +68,25 @@ export default function ProblemsView({ problems, onShow }: Props) {
               )}
             </div>
           </div>
-          <Button size='xs' variant='default' onClick={() => onShow(problem.last.line)}>
-            {t('problems.show', {})}
-          </Button>
+          <div className='lectern-problem-actions'>
+            {problem.count > 1 && (
+              <Button size='xs' variant='subtle' onClick={() => onShowAll(problem)}>
+                {t('problems.showAll', {})}
+              </Button>
+            )}
+            <Button size='xs' variant='default' onClick={() => onShow(problem.last.line)}>
+              {t('viewer.showInLog', {})}
+            </Button>
+            <ActionIcon
+              size='md'
+              variant='default'
+              aria-label={t('viewer.copy', {})}
+              title={t('viewer.copy', {})}
+              onClick={() => handleRawCopyToClipboard(visible(toText(problem.last)), addToast)}
+            >
+              <FontAwesomeIcon icon={faCopy} size='sm' />
+            </ActionIcon>
+          </div>
         </li>
       ))}
     </ul>

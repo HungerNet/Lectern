@@ -1,32 +1,48 @@
 import { faMagnifyingGlass } from '@fortawesome/free-solid-svg-icons';
-import { useState } from 'react';
+import { type RefObject, useLayoutEffect, useRef, useState } from 'react';
 import Button from '@/elements/buttons/Button.tsx';
 import EmptyState from '@/elements/feedback/EmptyState.tsx';
 import ErrorState from '@/elements/feedback/ErrorState.tsx';
-import Progress from '@/elements/feedback/Progress.tsx';
-import { useRedactAddresses } from '@/plugins/privacy/useRedactAddresses.ts';
-import type { Filter, LogFile } from './lib/types.ts';
-import { compileQuery, isOnlyInTrace } from './lib/filter.ts';
+import type { LogFile } from './lib/types.ts';
 import { dateOf } from './lib/groups.ts';
 import { fileLabel, groupLabel } from './lib/labels.ts';
-import LogRow from './LogRow.tsx';
+import LogRow, { type RowActions } from './LogRow.tsx';
 import translations from './translations.ts';
-import { MAX_RESULTS, useLogSearch } from './useLogSearch.ts';
+import { type LogSearch, MAX_RESULTS } from './useLogSearch.ts';
 
-interface Props {
-  server: string;
+interface Props extends Omit<RowActions, 'onLine'> {
+  search: LogSearch;
   files: LogFile[];
-  filter: Filter;
+  pattern?: RegExp | null;
   wrap: boolean;
-  onOpen: (file: string, line: number) => void;
+  /** How far the results were scrolled when the user left them, to return there. */
+  place: number | null;
+  currentPlace: RefObject<number | null>;
+  onOpen: (file: string, line?: number) => void;
+  onClear: () => void;
 }
 
-/** Mounted only while all logs are searched. */
-export default function SearchResults({ server, files, filter, wrap, onOpen }: Props) {
+/** What was found in all logs, grouped by log. */
+export default function SearchResults({
+  search,
+  files,
+  pattern,
+  wrap,
+  place,
+  currentPlace,
+  onOpen,
+  onClear,
+  ...actions
+}: Props) {
   const { t, tItem } = translations.useTranslations();
-  const [redact] = useRedactAddresses();
+  const list = useRef<HTMLDivElement>(null);
   const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
-  const { results, incomplete, done, total, running, error, active, stop } = useLogSearch(server, files, filter);
+  const { results, incomplete, done, total, running, error, active } = search;
+
+  useLayoutEffect(() => {
+    currentPlace.current = place;
+    if (place !== null && list.current) list.current.scrollTop = place;
+  }, []);
 
   if (!active) {
     return (
@@ -41,26 +57,20 @@ export default function SearchResults({ server, files, filter, wrap, onOpen }: P
     );
   }
 
-  const pattern = compileQuery(filter);
   const shown = results.reduce((sum, result) => sum + result.matches.length, 0);
-  const found = results.reduce((sum, result) => sum + result.total, 0);
 
   return (
     <div className='lectern-results'>
-      <div className='lectern-results-status' role='status'>
-        <span>
-          {tItem('match', found)} · {t('search.progress', { done, total })}
-        </span>
-        {running && (
-          <>
-            <Progress className='lectern-progress' value={total > 0 ? (done / total) * 100 : 0} />
-            <Button size='compact-xs' variant='default' onClick={stop}>
-              {t('search.stop', {})}
-            </Button>
-          </>
-        )}
+      <div className='lectern-progress'>
+        {running && <div style={{ width: `${total > 0 ? Math.max(4, (done / total) * 100) : 4}%` }} />}
       </div>
-      <div className='lectern-scroll lectern-results-list'>
+      <div
+        ref={list}
+        className='lectern-scroll lectern-results-list'
+        onScroll={(event) => {
+          currentPlace.current = event.currentTarget.scrollTop;
+        }}
+      >
         {error && <ErrorState error={error} />}
         {!running && !error && results.length === 0 && (
           <EmptyState
@@ -68,18 +78,28 @@ export default function SearchResults({ server, files, filter, wrap, onOpen }: P
             icon={faMagnifyingGlass}
             title={t('empty.noMatches', {})}
             description={t('empty.noMatchesDescription', {})}
-          />
+          >
+            <Button size='xs' variant='default' onClick={onClear}>
+              {t('search.clear', {})}
+            </Button>
+          </EmptyState>
         )}
         {results.map((result) => {
           const file = files.find((file) => file.path === result.file);
 
           return (
             <section key={result.file}>
-              <h3 className='lectern-result-file' title={result.file}>
-                {file ? `${groupLabel(dateOf(file), t)} · ${fileLabel(file, t)}` : result.file}
+              <h3 className='lectern-result-file'>
+                <button type='button' className='lectern-link' title={result.file} onClick={() => onOpen(result.file)}>
+                  {!file
+                    ? result.file
+                    : file.kind === 'latest'
+                      ? fileLabel(file, t)
+                      : `${groupLabel(dateOf(file), t)} · ${fileLabel(file, t)}`}
+                </button>
                 <span className='lectern-file-info'>
                   {result.total > result.matches.length
-                    ? t('search.moreInFile', { shown: result.matches.length, total: result.total })
+                    ? t('search.moreInFile', { shown: result.matches.length, total: result.total.toLocaleString() })
                     : tItem('match', result.total)}
                 </span>
               </h3>
@@ -89,12 +109,12 @@ export default function SearchResults({ server, files, filter, wrap, onOpen }: P
                 return (
                   <LogRow
                     key={key}
+                    {...actions}
                     entry={entry}
                     pattern={pattern}
                     wrap={wrap}
-                    redact={redact}
-                    expanded={isOnlyInTrace(entry, pattern) !== toggled.has(key)}
-                    lineLabel={t('viewer.showInLog', { line: entry.line })}
+                    filtered
+                    expanded={toggled.has(key)}
                     onLine={(line) => onOpen(result.file, line)}
                     onToggle={() =>
                       setToggled((toggled) => {

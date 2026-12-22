@@ -84,3 +84,13 @@ export const updateSettings = (settings: Settings) =>
 /** The backend adds this to each server, because only it knows the settings and the egg. */
 export const isAvailable = (server: object): boolean =>
   (server as { lectern?: { enabled?: boolean } }).lectern?.enabled === true;
+
+/** When logs begin, in the time zone of the server, or `null` where a log does not say. */
+export async function getStarts(server: string, files: string[], signal: AbortSignal): Promise<(string | null)[]> {
+  const { data } = await axiosInstance.post<{ starts: (string | null)[] }>(
+    url(server, 'starts'),
+    { files },
+    { signal },
+  );
+  return data.starts;
+}

@@ -5,6 +5,10 @@ const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'
 export const isFiltering = (filter: Filter) =>
   filter.query !== '' || filter.levels.length > 0 || filter.events.length > 0 || filter.player !== null;
 
+/** Leaves out a query that is not a valid expression (yet), so that the log stays readable while typing. */
+export const validFilter = (filter: Filter): Filter =>
+  compileQuery(filter) === undefined ? { ...filter, query: '' } : filter;
+
 /** The pattern to look for, `null` without a query, or `undefined` for an invalid expression. */
 export function compileQuery(filter: Filter): RegExp | null | undefined {
   if (!filter.query) return null;
@@ -22,9 +26,11 @@ const contains = (pattern: RegExp, text: string) => text.search(pattern) !== -1;
 const traceMatches = (entry: Entry, pattern: RegExp | null | undefined) =>
   !!pattern && !!entry.trace?.some((line) => contains(pattern, line));
 
-/** Whether a match would stay unseen while the stack trace is folded. */
-export const isOnlyInTrace = (entry: Entry, pattern: RegExp | null | undefined) =>
-  !!pattern && !contains(pattern, entry.message) && traceMatches(entry, pattern);
+/** The line of a stack trace that matches, when nothing else in the entry shows the match. */
+export const findInTrace = (entry: Entry, pattern: RegExp | null | undefined): string | undefined =>
+  !pattern || contains(pattern, entry.message) || (!!entry.source && contains(pattern, entry.source))
+    ? undefined
+    : entry.trace?.find((line) => contains(pattern, line));
 
 /** Mirrors `Matcher::matches` in the backend, which searches the other logs. */
 export function filterEntries(entries: Entry[], filter: Filter): Entry[] {

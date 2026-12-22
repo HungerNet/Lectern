@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import type { Filter, LogFile } from './lib/types.ts';
 import { type FileMatches, searchFiles } from './api.ts';
@@ -8,35 +8,47 @@ const DEBOUNCE = 400;
 /** The backend accepts up to eight logs per request. */
 const BATCH_SIZE = 6;
 export const MAX_RESULTS = 1_000;
+/** Going back to results within this time shows them again instead of searching anew. */
+const KEEP_RESULTS = 300_000;
 
-interface SearchState {
+export interface LogSearch {
   results: FileMatches[];
   incomplete: string[];
   done: number;
   total: number;
   running: boolean;
   error: string | null;
+  /** Whether there is anything to search for. */
+  active: boolean;
+  stop: () => void;
 }
+
+type SearchState = Omit<LogSearch, 'active' | 'stop'>;
 
 const IDLE: SearchState = { results: [], incomplete: [], done: 0, total: 0, running: false, error: null };
 
 /** Searches logs from newest to oldest, a few at a time, so that results appear while it runs. */
-export function useLogSearch(server: string, files: LogFile[], filter: Filter) {
+export function useLogSearch(server: string, files: LogFile[], filter: Filter, enabled: boolean): LogSearch {
   const [state, setState] = useState(IDLE);
-  const [stopped, setStopped] = useState(false);
+  const [stopped, setStopped] = useState<string | null>(null);
+  const finished = useRef({ key: '', at: 0 });
   const active = isFiltering(filter) && compileQuery(filter) !== undefined;
   const key = JSON.stringify([server, filter]);
 
+  // Searching for the same again later should start over.
   useEffect(() => {
-    setStopped(false);
-  }, [key, active]);
+    if (stopped !== null && stopped !== key) setStopped(null);
+  }, [key]);
 
   useEffect(() => {
-    if (!active || stopped) return;
+    if (!enabled || !active || stopped === key) return;
+    if (finished.current.key === key && Date.now() - finished.current.at < KEEP_RESULTS) return;
+
     const controller = new AbortController();
     // Debug logs repeat what the other logs say.
     const paths = files.filter((file) => file.kind !== 'debug').map((file) => file.path);
 
+    finished.current.key = '';
     setState({ ...IDLE, total: paths.length, running: true });
 
     const run = async () => {
@@ -55,17 +67,16 @@ export function useLogSearch(server: string, files: LogFile[], filter: Filter) {
           done: state.done + batch.length,
         }));
       }
+
+      finished.current = { key, at: Date.now() };
+      setState((state) => ({ ...state, running: false }));
     };
 
     const timer = setTimeout(() => {
-      run()
-        .then(() => {
-          if (!controller.signal.aborted) setState((state) => ({ ...state, running: false }));
-        })
-        .catch((error) => {
-          if (controller.signal.aborted) return;
-          setState((state) => ({ ...state, running: false, error: httpErrorToHuman(error) }));
-        });
+      run().catch((error) => {
+        if (controller.signal.aborted) return;
+        setState((state) => ({ ...state, running: false, error: httpErrorToHuman(error) }));
+      });
     }, DEBOUNCE);
 
     return () => {
@@ -74,7 +85,7 @@ export function useLogSearch(server: string, files: LogFile[], filter: Filter) {
       setState((state) => ({ ...state, running: false }));
     };
     // The file list refreshes on its own, which should not restart a search.
-  }, [key, active, stopped, files.length > 0]);
+  }, [key, enabled, active, stopped === key, files.length > 0]);
 
-  return { ...(active ? state : IDLE), active, stop: () => setStopped(true) };
+  return { ...state, active, stop: () => setStopped(key) };
 }

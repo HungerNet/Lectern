@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import Button from '@/elements/buttons/Button.tsx';
 import Card from '@/elements/data-display/Card.tsx';
@@ -7,6 +7,7 @@ import ErrorState from '@/elements/feedback/ErrorState.tsx';
 import Spinner from '@/elements/feedback/Spinner.tsx';
 import MultiSelect from '@/elements/input/MultiSelect.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
+import Code from '@/elements/typography/Code.tsx';
 import Text from '@/elements/typography/Text.tsx';
 import Title from '@/elements/typography/Title.tsx';
 import { useGroupedEggOptions } from '@/plugins/useGroupedEggOptions.ts';
@@ -14,6 +15,12 @@ import { useToast } from '@/providers/ToastProvider.tsx';
 import { useTranslations } from '@/providers/TranslationProvider.tsx';
 import { getSettings, PACKAGE_NAME, type Settings, updateSettings } from './api.ts';
 import translations from './translations.ts';
+
+const PERMISSIONS = [
+  ['logs.read', 'settings.read'],
+  ['logs.read-ips', 'settings.readIps'],
+  ['logs.download', 'settings.download'],
+] as const;
 
 export default function SettingsPage() {
   const { t } = translations.useTranslations();
@@ -77,9 +84,24 @@ export default function SettingsPage() {
           value={settings.excluded_eggs}
           onChange={(excluded_eggs) => setSettings({ ...settings, excluded_eggs })}
         />
-        <Text size='sm' c='dimmed'>
-          {t('settings.permissions', {})}
-        </Text>
+        <div>
+          <Text fw={600} size='sm'>
+            {t('settings.permissions', {})}
+          </Text>
+          <Text size='sm' c='dimmed' mb='xs'>
+            {t('settings.permissionsDescription', {})}
+          </Text>
+          <dl className='lectern-permissions'>
+            {PERMISSIONS.map(([permission, label]) => (
+              <Fragment key={permission}>
+                <dt>
+                  <Code>{permission}</Code>
+                </dt>
+                <dd>{t(label, {})}</dd>
+              </Fragment>
+            ))}
+          </dl>
+        </div>
         <div>
           <Button loading={saving} onClick={save}>
             {tPanel('common.button.save', {})}

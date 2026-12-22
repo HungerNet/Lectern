@@ -1,0 +1,60 @@
+# Lectern
+
+A log viewer for Minecraft servers on [Calagopus](https://github.com/calagopus/panel). It adds a **Logs** page to each server that reads the log files, formats and colors them, and makes them easy to search.
+
+## Features
+
+- **Readable logs.** Levels, plugins, and players stand out, Minecraft and console color codes are shown as colors, and stack traces fold into one line.
+- **All logs in one place.** The current log, archived `.log.gz` files, and crash reports, grouped by day.
+- **Search.** Look through the open log or all logs at once, with plain text or a regular expression. Click the number of a line to see what happened around it.
+- **Filters.** Errors, warnings, chat, commands, joins, leaves, deaths, advancements, and single players.
+- **Live updates.** The current log follows the server and can be paused.
+- **Problems.** Repeated errors and warnings are grouped and counted, with the plugin or mod that likely caused them.
+- **Links.** The address of the page contains the log, line, and filters, so it can be shared with anyone who may read the logs.
+
+Supported files are `logs/*.log`, `logs/*.log.gz`, `crash-reports/*.txt`, and the logs that Velocity, BungeeCord, and old Minecraft versions write to the server root (`proxy.log.0`, `server.log`).
+
+## Permissions
+
+| Permission | Allows |
+| --- | --- |
+| `logs.read` | Open the page, read and search logs |
+| `logs.read-ips` | See the IP addresses of players |
+| `logs.download` | Download logs |
+
+None of them need a file permission, and none of them give access to other files. Server owners and administrators have all three.
+
+Without `logs.read-ips`, the panel replaces IP addresses with `[IP hidden]` before it sends anything to the browser, in downloads too. A search for a hidden address finds nothing.
+
+Files that are hidden from a subuser in their ignored files stay hidden here. To give someone access to logs only, leave `logs/` out of that list.
+
+Reading, searching, and downloading logs is written to the activity log of the server. Repeated reads and searches within ten minutes are written once.
+
+## Where the page appears
+
+The page is shown for eggs with the `eula` feature, which covers the usual Minecraft server eggs. To show it for other eggs, such as Velocity, or to hide it for some, open **Admin → Extensions → Lectern**.
+
+If an egg configuration has its own order of server pages, add **Logs** to it. The panel only shows the pages in that list.
+
+## Limits
+
+- Up to 8 MiB of a log are shown at a time, starting from its end. Opening a search result from an earlier part of a larger log loads the lines around it.
+- A search in all logs returns up to 100 matches per log and stops after about 1,000. Debug logs are left out because they repeat the other logs.
+
+## Install
+
+Download the `.c7s.zip` file from the latest release and install it in the extension manager of the panel, which needs the heavy image. Lectern requires Calagopus 1.2.10 or newer.
+
+## Development
+
+`backend/` is a Rust crate and `frontend/` is a React package. Both are built as a part of the panel: put them in `backend-extensions/dev_hungernet_lectern` (together with `Metadata.toml`) and `frontend/extensions/dev_hungernet_lectern` of a panel checkout, and run `panel-rs extensions resync`.
+
+```bash
+node --test 'tests/*.test.ts'
+```
+
+```bash
+cargo test -p dev_hungernet_lectern
+```
+
+Pushing to `main` increases the version in `version.yaml` and publishes a release. Set `run: false` there to push without a release.

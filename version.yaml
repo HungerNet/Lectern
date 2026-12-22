@@ -1,0 +1,10 @@
+run: true
+version: '1.0-alpha.0'
+description: |
+  First release of Lectern, a log viewer for Minecraft servers.
+
+  - Colored and formatted logs, including archived `.gz` logs and crash reports
+  - Search in one log or in all of them, with filters for levels, chat, commands, joins, deaths, and players
+  - Live updates while the server is running
+  - A summary of the errors and warnings in a log, with the plugin or mod that likely caused them
+  - Separate permissions for reading, seeing player IPs, and downloading. No file permissions are needed.

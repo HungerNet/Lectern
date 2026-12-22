@@ -1,0 +1,193 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { parseCrash } from '../frontend/src/lib/crash.ts';
+import { compileQuery, filterEntries, isOnlyInTrace, summarize } from '../frontend/src/lib/filter.ts';
+import { groupFiles } from '../frontend/src/lib/groups.ts';
+import { findProblems } from '../frontend/src/lib/problems.ts';
+import { highlight, parseColors } from '../frontend/src/lib/text.ts';
+import { EMPTY_FILTER, type Entry, type LogFile } from '../frontend/src/lib/types.ts';
+import { readUrl, writeUrl } from '../frontend/src/lib/url.ts';
+
+const entry = (line: number, message: string, rest: Partial<Entry> = {}): Entry => ({
+  line,
+  level: 'info',
+  message,
+  ...rest,
+});
+
+const entries = [
+  entry(1, 'Steve joined the game', { event: 'join', player: 'Steve' }),
+  entry(2, 'hi Steve', { event: 'chat', player: 'Alex' }),
+  entry(3, 'hi Stevenson', { event: 'chat', player: 'Alex' }),
+  entry(4, 'Could not save', { level: 'error', source: 'Shop', trace: ['java.sql.SQLException: Disk Full'] }),
+];
+const linesOf = (list: Entry[]) => list.map((item) => item.line);
+
+test('filters like the backend', () => {
+  const search = (filter: object) => linesOf(filterEntries(entries, { ...EMPTY_FILTER, ...filter }));
+
+  assert.deepEqual(search({}), [1, 2, 3, 4]);
+  assert.deepEqual(search({ query: 'disk full' }), [4]);
+  assert.deepEqual(search({ query: 'SHOP' }), [4]);
+  assert.deepEqual(search({ query: 'disk full', caseSensitive: true }), []);
+  assert.deepEqual(search({ query: 'hi.*n$' }), []);
+  assert.deepEqual(search({ query: 'hi.*n$', regex: true }), [3]);
+  assert.deepEqual(search({ query: '(', regex: true }), []);
+  assert.deepEqual(search({ player: 'Steve' }), [1, 2]);
+  assert.deepEqual(search({ player: 'Steve', events: ['chat'] }), [2]);
+  assert.deepEqual(search({ levels: ['error'] }), [4]);
+  assert.equal(compileQuery({ ...EMPTY_FILTER, query: '(', regex: true }), undefined);
+});
+
+test('summarizes a log', () => {
+  assert.deepEqual(summarize(entries), {
+    levels: { info: 3, error: 1 },
+    events: { join: 1, chat: 2 },
+    players: ['Alex', 'Steve'],
+  });
+});
+
+test('reads ANSI and Minecraft colors', () => {
+  const styles = (text: string) => parseColors(text).map(({ text, style }) => [text, style]);
+
+  assert.deepEqual(styles('plain'), [['plain', {}]]);
+  assert.deepEqual(styles('\x1b[1;31mred\x1b[0m ok'), [
+    ['red', { bold: true, color: 'var(--lectern-dark-red)' }],
+    [' ok', {}],
+  ]);
+  assert.deepEqual(styles('\x1b[38;2;255;0;16mx\x1b[38;5;196my\x1b[48;5;1mz'), [
+    ['x', { color: '#ff0010' }],
+    ['y', { color: '#ff0000' }],
+    ['z', { color: '#ff0000' }],
+  ]);
+  assert.deepEqual(styles('§lbold§cred§x§1§2§3§a§b§chex§r!'), [
+    ['bold', { bold: true }],
+    ['red', { color: 'var(--lectern-red)' }],
+    ['hex', { color: '#123abc' }],
+    ['!', {}],
+  ]);
+});
+
+test('highlights matches across colors', () => {
+  const result = highlight(parseColors('ab§ccd§9ef'), /bcde/g);
+  assert.deepEqual(
+    result.map(({ text, highlighted }) => [text, highlighted]),
+    [
+      ['a', false],
+      ['b', true],
+      ['cd', true],
+      ['e', true],
+      ['f', false],
+    ],
+  );
+  assert.equal(highlight(parseColors('aaa'), /x*/g).length, 1);
+});
+
+test('groups problems and names what caused them', () => {
+  const trace = [
+    'java.lang.IllegalStateException: outer',
+    '\tat org.bukkit.plugin.X.y(X.java:1) ~[paper-1.21.4.jar:1.21.4-123]',
+    '\tat com.shop.Shop.save(Shop.java:20) ~[ShopPlus-2.1.jar:?]',
+    'Caused by: java.sql.SQLException: disk full',
+  ];
+  const problems = findProblems([
+    entry(1, 'Took 12ms', { level: 'warn', source: 'Lag' }),
+    entry(2, 'fine'),
+    entry(3, 'Took 340ms', { level: 'warn', source: 'Lag' }),
+    entry(5, 'Error in task 7', { level: 'error', trace }),
+    entry(9, 'Could not pass event PlayerJoinEvent to Essentials v2.20', { level: 'error' }),
+    entry(12, 'Tick failed', {
+      level: 'error',
+      source: 'MinecraftServer',
+      trace: ['\tat TRANSFORMER/minecraft@1.20.1/net.A.b(A.java:1)', '\tat TRANSFORMER/create@0.5.1/com.C.d(C.java:1)'],
+    }),
+  ]);
+
+  assert.deepEqual(
+    problems.map(({ first, last, count, culprit, exception }) => [first.line, last.line, count, culprit, exception]),
+    [
+      [5, 5, 1, 'ShopPlus', 'SQLException: disk full'],
+      [9, 9, 1, 'Essentials', null],
+      [12, 12, 1, 'create', null],
+      [1, 3, 2, 'Lag', null],
+    ],
+  );
+});
+
+test('reads crash reports', () => {
+  const report = `---- Minecraft Crash Report ----
+// Oops.
+
+Time: 2026-12-01 10:11:12
+Description: Ticking entity
+
+java.lang.NullPointerException: Cannot invoke "x"
+	at a.B.c(B.java:1)
+
+-- Head --
+Suspected Mods: Create (create), Version: 0.5.1, Farmer's Delight (farmersdelight)
+-- System Details --
+	Minecraft Version: 1.20.1
+	Java Version: 17.0.9, Eclipse Adoptium`;
+
+  assert.deepEqual(parseCrash(report.split('\n').map((line, index) => ({ line: index + 1, message: line }))), {
+    description: 'Ticking entity',
+    time: '2026-12-01 10:11:12',
+    exception: 'java.lang.NullPointerException: Cannot invoke "x"',
+    minecraft: '1.20.1',
+    java: '17.0.9, Eclipse Adoptium',
+    suspects: ['Create (create)', "Farmer's Delight (farmersdelight)"],
+  });
+  assert.equal(parseCrash([]).exception, null);
+});
+
+test('groups files by day', () => {
+  const file = (name: string, kind: LogFile['kind'], date: string | null): LogFile => ({
+    path: name,
+    name,
+    kind,
+    date,
+    index: 0,
+    size: 1,
+    modified: '2026-12-05T12:00:00Z',
+  });
+
+  assert.deepEqual(
+    groupFiles([
+      file('latest', 'latest', null),
+      file('b2', 'archive', '2026-12-02'),
+      file('d', 'debug', null),
+      file('b1', 'archive', '2026-12-02'),
+      file('x', 'archive', null),
+    ]).map(({ key, files }) => [key, files.map(({ name }) => name)]),
+    [
+      ['current', ['latest']],
+      ['2026-12-02', ['b2', 'b1']],
+      ['2026-12-05', ['x']],
+      ['debug', ['d']],
+    ],
+  );
+});
+
+test('keeps the page state in the URL', () => {
+  const state = {
+    file: 'logs/2026-12-01-1.log.gz',
+    line: 42,
+    scope: 'all' as const,
+    view: 'problems' as const,
+    filter: { ...EMPTY_FILTER, query: 'a&b=c', regex: true, levels: ['error' as const], player: 'Steve' },
+  };
+  assert.deepEqual(readUrl(new URLSearchParams(writeUrl(state).toString())), state);
+  assert.equal(writeUrl(readUrl(new URLSearchParams('line=-3&level=loud&event=chat,nope'))).toString(), 'event=chat');
+});
+
+test('finds every match with a pattern that was used before', () => {
+  const pattern = compileQuery({ ...EMPTY_FILTER, query: 'shop' });
+  const [first] = [entry(1, 'a shop', { trace: ['at Shop.open'] })];
+  assert.equal(isOnlyInTrace(first, pattern), false);
+  assert.equal(isOnlyInTrace({ ...first, message: 'oops' }, pattern), true);
+  assert.deepEqual(
+    highlight([{ text: 'shop' }], pattern).map(({ highlighted }) => highlighted),
+    [true],
+  );
+});

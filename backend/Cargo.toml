@@ -1,0 +1,27 @@
+[package]
+name = "dev_hungernet_lectern"
+version = "0.1.0"
+edition = "2024"
+description = "A readable, searchable log viewer for Minecraft servers."
+authors = ["HungerNet"]
+
+[dependencies]
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+axum = { workspace = true }
+chrono = { workspace = true }
+compact_str = { workspace = true }
+futures-util = { workspace = true }
+indexmap = { workspace = true }
+memchr = "2"
+parking_lot = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+shared = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+utoipa = { workspace = true }
+utoipa-axum = { workspace = true }
+uuid = { workspace = true }
+wings-api = { workspace = true }

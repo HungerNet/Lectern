@@ -1,0 +1,723 @@
+use crate::{
+    LecternSettings, PACKAGE_NAME, PERMISSION_DOWNLOAD, PERMISSION_READ, PERMISSION_READ_IPS,
+    files::{DIRECTORIES, LogKind, LogPath},
+    is_available, mask,
+    parser::{self, Assembler, Entry},
+    reader::{self, Anchor, Line, LineReader},
+    search::{self, FileMatches, Matcher, SearchFilter},
+};
+use axum::{
+    Json,
+    body::Body,
+    extract::Query,
+    http::StatusCode,
+    routing::{get, post},
+};
+use futures_util::{StreamExt, TryStreamExt};
+use serde::{Deserialize, Serialize};
+use shared::{
+    ApiError, GetState, State,
+    models::{
+        server::{GetServer, GetServerActivityLogger, Server},
+        user::{GetPermissionManager, PermissionManager},
+    },
+    response::{ApiResponse, ApiResponseResult},
+};
+use std::{
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
+use utoipa_axum::router::OpenApiRouter;
+use wings_api::client::{ApiHttpError, WingsClient};
+
+/// The most log text sent at once. Anything bigger is cut to its end, or to the lines around the
+/// requested one.
+const MAX_VIEW_BYTES: usize = 8 * 1024 * 1024;
+/// How far a compressed log may expand before the extension stops reading it.
+const MAX_SCAN_BYTES: u64 = 512 * 1024 * 1024;
+/// Wings rereads a log from its start to follow it, and refuses to beyond 64 MiB.
+const MAX_LIVE_BYTES: u64 = 60 * 1024 * 1024;
+const MAX_TAIL_LINES: u64 = 5_000;
+const BUFFER_BYTES: usize = 64 * 1024;
+
+/// Bounds how many logs are searched at once across the whole panel.
+static SEARCH_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+
+pub fn server_router(router: OpenApiRouter<State>) -> OpenApiRouter<State> {
+    router
+        .route("/lectern/files", get(list_files))
+        .route("/lectern/content", get(read_content))
+        .route("/lectern/tail", get(read_tail))
+        .route("/lectern/search", post(search_files))
+        .route("/lectern/download", get(download_file))
+}
+
+pub fn admin_router(router: OpenApiRouter<State>) -> OpenApiRouter<State> {
+    router.route(
+        "/extensions/dev.hungernet.lectern/settings",
+        get(get_settings).put(update_settings),
+    )
+}
+
+/// A server whose logs the user may read.
+struct LogAccess {
+    server: Server,
+    client: WingsClient,
+    mask_addresses: bool,
+}
+
+impl LogAccess {
+    async fn new(
+        state: &State,
+        permissions: &PermissionManager,
+        server: GetServer,
+    ) -> Result<Self, ApiResponse> {
+        permissions.has_server_permission(PERMISSION_READ)?;
+        if !is_available(state, &server.0).await {
+            return Err(not_found("logs are not available for this server"));
+        }
+
+        Ok(Self {
+            client: server
+                .0
+                .node
+                .fetch_cached(&state.database)
+                .await?
+                .api_client(&state.database)
+                .await?,
+            mask_addresses: permissions
+                .has_server_permission(PERMISSION_READ_IPS)
+                .is_err(),
+            server: server.0,
+        })
+    }
+
+    /// Checks a path from the client. Log permissions replace file permissions, but files hidden
+    /// from this subuser specifically stay hidden.
+    fn resolve(&mut self, path: &str) -> Result<LogPath, ApiResponse> {
+        LogPath::parse(path)
+            .filter(|log| !self.server.is_ignored(log.path(), false))
+            .ok_or_else(|| not_found("log not found"))
+    }
+
+    async fn size(&self, log: &LogPath) -> Result<u64, ApiResponse> {
+        let stat = self
+            .client
+            .post_servers_server_files_stat(
+                self.server.uuid,
+                &wings_api::servers_server_files_stat::post::RequestBody {
+                    root: log.directory.into(),
+                    files: vec![log.name.as_str().into()],
+                },
+            )
+            .await
+            .map_err(wings_error)?;
+
+        stat.entries
+            .first()
+            .filter(|entry| entry.file)
+            .map(|entry| entry.size)
+            .ok_or_else(|| not_found("log not found"))
+    }
+
+    /// Opens a log. Wings decompresses it on the way.
+    async fn open(
+        &self,
+        log: &LogPath,
+    ) -> Result<impl AsyncRead + Send + Unpin + 'static, ApiHttpError> {
+        self.client
+            .get_servers_server_files_contents(
+                self.server.uuid,
+                &wings_api::servers_server_files_contents::get::Query {
+                    file: Some(log.path().into()),
+                    ignored: self.server.subuser_ignored_files.clone(),
+                    ..Default::default()
+                },
+            )
+            .await
+    }
+
+    fn assembler(&self, log: &LogPath) -> Assembler {
+        Assembler::new(log.kind == LogKind::Crash, self.mask_addresses)
+    }
+}
+
+fn not_found(message: &str) -> ApiResponse {
+    ApiResponse::error(message).with_status(StatusCode::NOT_FOUND)
+}
+
+fn wings_error(error: ApiHttpError) -> ApiResponse {
+    match error {
+        ApiHttpError::Http(
+            status @ (StatusCode::NOT_FOUND
+            | StatusCode::EXPECTATION_FAILED
+            | StatusCode::PAYLOAD_TOO_LARGE),
+            error,
+        ) => ApiResponse::new_serialized(ApiError::new_wings_value(error)).with_status(status),
+        error => anyhow::Error::from(error).into(),
+    }
+}
+
+/// Reopening a log or continuing a search is not worth another line in the activity log.
+fn is_repeated(activity: impl Hash) -> bool {
+    const WINDOW: Duration = Duration::from_secs(10 * 60);
+    static RECENT: LazyLock<parking_lot::Mutex<HashMap<u64, Instant>>> =
+        LazyLock::new(Default::default);
+
+    let mut hasher = DefaultHasher::new();
+    activity.hash(&mut hasher);
+    let now = Instant::now();
+    let mut recent = RECENT.lock();
+    recent.retain(|_, logged| now.duration_since(*logged) < WINDOW);
+
+    recent.insert(hasher.finish(), now).is_some()
+}
+
+#[derive(Serialize)]
+struct LogFile {
+    path: String,
+    name: String,
+    kind: LogKind,
+    date: Option<chrono::NaiveDate>,
+    index: u32,
+    size: u64,
+    modified: chrono::DateTime<chrono::Utc>,
+}
+
+async fn list_files(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+) -> ApiResponseResult {
+    let access = LogAccess::new(&state, &permissions, server).await?;
+    let access = &access;
+
+    let directories = DIRECTORIES.map(|directory| async move {
+        let list = access
+            .client
+            .get_servers_server_files_list(
+                access.server.uuid,
+                &wings_api::servers_server_files_list::get::Query {
+                    directory: Some(directory.into()),
+                    ignored: access.server.subuser_ignored_files.clone(),
+                    ..Default::default()
+                },
+            )
+            .await;
+
+        match list {
+            Ok(list) => Ok((directory, list.entries)),
+            // A new server has no logs yet, and most servers never write a crash report.
+            Err(ApiHttpError::Http(StatusCode::NOT_FOUND | StatusCode::EXPECTATION_FAILED, _)) => {
+                Ok((directory, Vec::new()))
+            }
+            Err(error) => Err(wings_error(error)),
+        }
+    });
+
+    let mut files = Vec::new();
+    for (directory, entries) in futures_util::future::try_join_all(directories).await? {
+        files.extend(
+            entries
+                .into_iter()
+                .filter(|entry| entry.file)
+                .filter_map(|entry| {
+                    let log = LogPath::in_directory(directory, &entry.name)?;
+                    let (date, index) = log.date();
+
+                    Some(LogFile {
+                        path: log.path(),
+                        kind: log.kind,
+                        date,
+                        index,
+                        size: entry.size,
+                        modified: entry.modified.to_utc(),
+                        name: log.name,
+                    })
+                }),
+        );
+    }
+    files.sort_by_cached_key(|file| {
+        std::cmp::Reverse((
+            file.kind == LogKind::Latest,
+            file.date.unwrap_or_else(|| file.modified.date_naive()),
+            file.index,
+            file.modified,
+        ))
+    });
+
+    #[derive(Serialize)]
+    struct Response {
+        files: Vec<LogFile>,
+    }
+
+    ApiResponse::new_serialized(Response { files }).ok()
+}
+
+/// A position in a log that is still being written.
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
+struct Cursor {
+    /// The last complete line that was read, or 0 for an empty log.
+    line: u64,
+    /// Identifies the text of that line, to notice when the log was replaced by a new one.
+    check: String,
+}
+
+impl Cursor {
+    fn new(last: Option<&Line>) -> Self {
+        Self {
+            line: last.map_or(0, |line| line.number),
+            check: last.map(|line| Self::check(&line.text)).unwrap_or_default(),
+        }
+    }
+
+    /// Always computed without addresses, which could otherwise be guessed from it.
+    fn check(text: &str) -> String {
+        let mut hasher = DefaultHasher::new();
+        mask::mask_addresses(&parser::strip_colors(text)).hash(&mut hasher);
+        format!("{:016x}", hasher.finish())
+    }
+}
+
+#[derive(Deserialize)]
+struct ContentQuery {
+    file: String,
+    line: Option<u64>,
+}
+
+async fn read_content(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    activity_logger: GetServerActivityLogger,
+    Query(query): Query<ContentQuery>,
+) -> ApiResponseResult {
+    let mut access = LogAccess::new(&state, &permissions, server).await?;
+    let log = access.resolve(&query.file)?;
+    let size = access.size(&log).await?;
+    let contents = access.open(&log).await.map_err(wings_error)?;
+
+    let mut reader = LineReader::new(
+        BufReader::with_capacity(BUFFER_BYTES, contents),
+        MAX_SCAN_BYTES,
+    );
+    let anchor = query.line.map_or(Anchor::End, Anchor::Line);
+    let mut window = reader::read_window(&mut reader, anchor, MAX_VIEW_BYTES)
+        .await
+        .map_err(anyhow::Error::from)?;
+
+    // The server may still be writing the last line, so leave it for the next update.
+    if log.kind == LogKind::Latest && !window.cut_end {
+        window.lines.pop_if(|line| !line.complete);
+    }
+    let is_live = log.kind == LogKind::Latest && !window.cut_end && size <= MAX_LIVE_BYTES;
+    let cursor = is_live.then(|| Cursor::new(window.lines.last()));
+    let (_, entries) = parser::parse_lines(
+        &window.lines,
+        log.kind == LogKind::Crash,
+        access.mask_addresses,
+        false,
+    );
+
+    if !is_repeated((
+        "read",
+        access.server.uuid,
+        permissions.user_uuid(),
+        log.path(),
+    )) {
+        activity_logger
+            .log(
+                "server:logs.read",
+                serde_json::json!({ "file": log.path() }),
+            )
+            .await;
+    }
+
+    #[derive(Serialize)]
+    struct Response {
+        entries: Vec<Entry>,
+        cut_start: bool,
+        cut_end: bool,
+        size: u64,
+        /// Where to continue from, for a log that can be followed.
+        cursor: Option<Cursor>,
+    }
+
+    ApiResponse::new_serialized(Response {
+        entries,
+        cut_start: window.cut_start,
+        cut_end: window.cut_end,
+        size,
+        cursor,
+    })
+    .ok()
+}
+
+#[derive(Deserialize)]
+struct TailQuery {
+    file: String,
+    line: u64,
+    check: String,
+    size: u64,
+}
+
+#[derive(Default, Serialize)]
+struct TailResponse {
+    /// The log was replaced, so the client has to load it again.
+    reset: bool,
+    /// Lines that belong to the last entry the client has.
+    continuation: Vec<String>,
+    entries: Vec<Entry>,
+    size: u64,
+    cursor: Option<Cursor>,
+    /// Whether more lines are already waiting.
+    more: bool,
+}
+
+async fn read_tail(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    Query(query): Query<TailQuery>,
+) -> ApiResponseResult {
+    let mut access = LogAccess::new(&state, &permissions, server).await?;
+    let log = access.resolve(&query.file)?;
+    if log.kind != LogKind::Latest {
+        return ApiResponse::error("only the current log can be followed").ok();
+    }
+
+    let size = access.size(&log).await?;
+    let cursor = Cursor {
+        line: query.line,
+        check: query.check,
+    };
+    let reset = |size| {
+        ApiResponse::new_serialized(TailResponse {
+            reset: true,
+            size,
+            ..Default::default()
+        })
+        .ok()
+    };
+
+    if size == query.size {
+        return ApiResponse::new_serialized(TailResponse {
+            size,
+            cursor: Some(cursor),
+            ..Default::default()
+        })
+        .ok();
+    }
+    if size < query.size || size > MAX_LIVE_BYTES {
+        return reset(size);
+    }
+
+    let start = cursor.line.max(1);
+    let lines = access
+        .client
+        .get_servers_server_files_lines(
+            access.server.uuid,
+            &wings_api::servers_server_files_lines::get::Query {
+                file: Some(log.path().into()),
+                start_line: Some(start),
+                end_line: Some(start.saturating_add(MAX_TAIL_LINES)),
+                ignored: access.server.subuser_ignored_files.clone(),
+                ..Default::default()
+            },
+        )
+        .await;
+    let (content, eof) = match lines {
+        Ok(lines) => (lines.content, lines.eof),
+        // Too much was written at once, or the new lines are not UTF-8. A full read handles both.
+        Err(ApiHttpError::Http(
+            StatusCode::PAYLOAD_TOO_LARGE | StatusCode::EXPECTATION_FAILED,
+            _,
+        )) => return reset(size),
+        Err(error) => return Err(wings_error(error)),
+    };
+
+    let mut lines = read_tail_lines(&content, start);
+    if cursor.line > 0 {
+        if lines.is_empty() || Cursor::check(&lines[0].text) != cursor.check {
+            return reset(size);
+        }
+        lines.remove(0);
+    }
+
+    let next = if lines.is_empty() {
+        cursor
+    } else {
+        Cursor::new(lines.last())
+    };
+    let (continuation, entries) = parser::parse_lines(
+        &lines,
+        false,
+        access.mask_addresses,
+        next.line > 0 && query.line > 0,
+    );
+
+    ApiResponse::new_serialized(TailResponse {
+        reset: false,
+        continuation,
+        entries,
+        // An unchanged size skips the next read, so only report it once everything was read.
+        size: if eof { size } else { 0 },
+        cursor: Some(next),
+        more: !eof,
+    })
+    .ok()
+}
+
+/// Splits what Wings returned into lines, leaving out one that is still being written.
+fn read_tail_lines(content: &str, start: u64) -> Vec<Line> {
+    content
+        .split_inclusive('\n')
+        .zip(start..)
+        .filter_map(|(text, number)| {
+            let text = text.strip_suffix('\n')?;
+            Some(Line {
+                number,
+                text: text.strip_suffix('\r').unwrap_or(text).to_owned(),
+                complete: true,
+            })
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+struct SearchPayload {
+    files: Vec<String>,
+    #[serde(flatten)]
+    filter: SearchFilter,
+}
+
+async fn search_files(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    activity_logger: GetServerActivityLogger,
+    shared::Payload(payload): shared::Payload<SearchPayload>,
+) -> ApiResponseResult {
+    let mut access = LogAccess::new(&state, &permissions, server).await?;
+    if payload.files.is_empty() || payload.files.len() > search::MAX_FILES {
+        return ApiResponse::error("search between 1 and 8 logs at a time").ok();
+    }
+    let matcher = Matcher::new(&payload.filter).map_err(ApiResponse::error)?;
+    let logs = payload
+        .files
+        .iter()
+        .map(|file| access.resolve(file))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let filter = &payload.filter;
+    if !is_repeated((
+        "search",
+        access.server.uuid,
+        permissions.user_uuid(),
+        (
+            &filter.query,
+            &filter.player,
+            &filter.levels,
+            &filter.events,
+        ),
+    )) {
+        activity_logger
+            .log(
+                "server:logs.search",
+                serde_json::json!({ "query": filter.query, "player": filter.player }),
+            )
+            .await;
+    }
+
+    let (access, matcher) = (&access, &matcher);
+    let results: Vec<FileMatches> = futures_util::stream::iter(logs)
+        .map(|log| async move {
+            let _permit = SEARCH_PERMITS.acquire().await;
+            let path = log.path();
+
+            match access.open(&log).await {
+                Ok(contents) => {
+                    let reader = LineReader::new(
+                        BufReader::with_capacity(BUFFER_BYTES, contents),
+                        MAX_SCAN_BYTES,
+                    );
+                    search::search_log(path, reader, access.assembler(&log), matcher).await
+                }
+                // One log that was rotated away should not end the search.
+                Err(error) => {
+                    tracing::debug!(file = path, "failed to search log: {error:?}");
+                    FileMatches {
+                        file: path,
+                        incomplete: true,
+                        ..Default::default()
+                    }
+                }
+            }
+        })
+        .buffered(4)
+        .collect()
+        .await;
+
+    #[derive(Serialize)]
+    struct Response {
+        results: Vec<FileMatches>,
+    }
+
+    ApiResponse::new_serialized(Response { results }).ok()
+}
+
+#[derive(Deserialize)]
+struct DownloadQuery {
+    file: String,
+}
+
+async fn download_file(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    activity_logger: GetServerActivityLogger,
+    Query(query): Query<DownloadQuery>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(PERMISSION_DOWNLOAD)?;
+    let mut access = LogAccess::new(&state, &permissions, server).await?;
+    let log = access.resolve(&query.file)?;
+    let contents = access.open(&log).await.map_err(wings_error)?;
+
+    activity_logger
+        .log(
+            "server:logs.download",
+            serde_json::json!({ "file": log.path() }),
+        )
+        .await;
+
+    let response = if access.mask_addresses {
+        ApiResponse::new(Body::from_stream(masked_stream(contents)))
+    } else {
+        ApiResponse::new_stream(contents)
+    };
+
+    response
+        .with_header("Content-Type", "text/plain; charset=utf-8")
+        .with_header("Content-Disposition", "attachment")
+        .with_header("Content-Security-Policy", "sandbox")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .ok()
+}
+
+/// Streams a log with its addresses hidden, holding only a small part of it in memory.
+fn masked_stream<R: AsyncRead + Send + Unpin + 'static>(
+    reader: R,
+) -> impl futures_util::Stream<Item = std::io::Result<Vec<u8>>> + Send {
+    const CHUNK_BYTES: usize = 64 * 1024;
+
+    let reader = BufReader::with_capacity(BUFFER_BYTES, reader);
+    futures_util::stream::try_unfold(
+        (reader, Vec::new()),
+        |(mut reader, mut bytes): (_, Vec<u8>)| async move {
+            let mut ended = false;
+            while bytes.len() < CHUNK_BYTES {
+                let read = (&mut reader)
+                    .take(CHUNK_BYTES as u64)
+                    .read_until(b'\n', &mut bytes)
+                    .await?;
+                if read == 0 {
+                    ended = true;
+                    break;
+                }
+            }
+            if bytes.is_empty() {
+                return Ok(None);
+            }
+
+            // Never cut inside a line where an address could be, unless the line has no gaps.
+            let end = if ended {
+                bytes.len()
+            } else {
+                bytes
+                    .iter()
+                    .rposition(u8::is_ascii_whitespace)
+                    .map_or(bytes.len(), |position| position + 1)
+            };
+            let rest = bytes.split_off(end);
+            let text = String::from_utf8_lossy(&bytes);
+            let masked = mask::mask_addresses(&parser::strip_colors(&text)).into_owned();
+
+            Ok(Some((masked.into_bytes(), (reader, rest))))
+        },
+    )
+    .into_stream()
+}
+
+async fn get_settings(state: GetState, permissions: GetPermissionManager) -> ApiResponseResult {
+    permissions.has_admin_permission("extensions.manage")?;
+    let settings = state.settings.get().await?;
+
+    ApiResponse::new_serialized(settings.get_extension_settings::<LecternSettings>(PACKAGE_NAME)?)
+        .ok()
+}
+
+async fn update_settings(
+    state: GetState,
+    permissions: GetPermissionManager,
+    Json(mut settings): Json<LecternSettings>,
+) -> ApiResponseResult {
+    permissions.has_admin_permission("extensions.manage")?;
+    for eggs in [&mut settings.included_eggs, &mut settings.excluded_eggs] {
+        eggs.sort_unstable();
+        eggs.dedup();
+        if eggs.len() > 1_000 {
+            return ApiResponse::error("select at most 1,000 eggs").ok();
+        }
+    }
+
+    let mut current = state.settings.get_mut().await?;
+    *current.get_mut_extension_settings::<LecternSettings>(PACKAGE_NAME)? = settings.clone();
+    current.save().await?;
+
+    ApiResponse::new_serialized(settings).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tail_lines_leave_out_an_unfinished_line() {
+        let lines = read_tail_lines("one\r\ntwo\nthr", 7);
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| (line.number, line.text.as_str()))
+                .collect::<Vec<_>>(),
+            [(7, "one"), (8, "two")]
+        );
+    }
+
+    #[test]
+    fn cursor_does_not_depend_on_addresses() {
+        assert_eq!(
+            Cursor::check("Steve[/203.0.113.7:5]"),
+            Cursor::check("Steve[/198.51.100.1:5]")
+        );
+        assert_ne!(Cursor::check("a"), Cursor::check("b"));
+        assert_eq!(Cursor::new(None).line, 0);
+    }
+
+    #[tokio::test]
+    async fn masked_download_hides_addresses_across_chunks() {
+        let line = "[12:00:00] [Server thread/INFO]: Steve[/203.0.113.7:51234] logged in\n";
+        let text = line.repeat(5_000);
+        let chunks: Vec<Vec<u8>> = masked_stream(std::io::Cursor::new(text.clone().into_bytes()))
+            .try_collect()
+            .await
+            .unwrap();
+        assert!(chunks.len() > 1);
+        assert_eq!(
+            String::from_utf8(chunks.concat()).unwrap(),
+            text.replace("203.0.113.7", mask::PLACEHOLDER)
+        );
+    }
+}

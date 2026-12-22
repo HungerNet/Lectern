@@ -1,0 +1,642 @@
+:root {
+  /* The text colors of Minecraft, dark enough to be read on a light background. */
+  --lectern-black: #1f2023;
+  --lectern-dark-blue: #1e3a8a;
+  --lectern-dark-green: #15803d;
+  --lectern-dark-aqua: #0f766e;
+  --lectern-dark-red: #991b1b;
+  --lectern-dark-purple: #86198f;
+  --lectern-gold: #b45309;
+  --lectern-gray: #6b7280;
+  --lectern-dark-gray: #4b5563;
+  --lectern-blue: #3b5bdb;
+  --lectern-green: #2b8a3e;
+  --lectern-aqua: #0b7285;
+  --lectern-red: #c92a2a;
+  --lectern-light-purple: #ae3ec9;
+  --lectern-yellow: #946200;
+  --lectern-white: #111827;
+
+  --lectern-surface: #fff;
+  --lectern-border: rgba(0, 0, 0, 0.12);
+  --lectern-hover: rgba(0, 0, 0, 0.045);
+  --lectern-selected: rgba(34, 139, 230, 0.16);
+  --lectern-text: #1f2328;
+  --lectern-muted: #667080;
+  --lectern-error: #c92a2a;
+  --lectern-warn: #a35200;
+  --lectern-info: #1c7ed6;
+  --lectern-mark: #ffe066;
+}
+
+:root[data-mantine-color-scheme='dark'] {
+  --lectern-black: #7b7f86;
+  --lectern-dark-blue: #6b83f2;
+  --lectern-dark-green: #3fb950;
+  --lectern-dark-aqua: #2bb8b8;
+  --lectern-dark-red: #e5534b;
+  --lectern-dark-purple: #c869d6;
+  --lectern-gold: #ffaa00;
+  --lectern-gray: #aaaaaa;
+  --lectern-dark-gray: #8b8f97;
+  --lectern-blue: #8c9eff;
+  --lectern-green: #69db7c;
+  --lectern-aqua: #66e3e3;
+  --lectern-red: #ff8787;
+  --lectern-light-purple: #f28cf2;
+  --lectern-yellow: #ffe066;
+  --lectern-white: #fff;
+
+  --lectern-surface: rgba(0, 0, 0, 0.25);
+  --lectern-border: rgba(255, 255, 255, 0.1);
+  --lectern-hover: rgba(255, 255, 255, 0.05);
+  --lectern-selected: rgba(77, 171, 247, 0.2);
+  --lectern-text: #dfe2e6;
+  --lectern-muted: #9299a3;
+  --lectern-error: #ff8787;
+  --lectern-warn: #ffc078;
+  --lectern-info: #74c0fc;
+  --lectern-mark: #ffd43b;
+}
+
+/* Layout */
+
+.lectern {
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 1fr);
+  gap: 1rem;
+  height: calc(100dvh - 7.5rem);
+  min-height: 30rem;
+  color: var(--lectern-text);
+}
+
+.lectern-main,
+.lectern-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  gap: 0.625rem;
+}
+
+/* Buttons of the panel bring their own styles, which these have to win against. */
+.lectern .lectern-choose {
+  display: none;
+}
+
+@media (max-width: 64rem) {
+  .lectern {
+    grid-template-columns: minmax(0, 1fr);
+    height: calc(100dvh - 6rem);
+  }
+
+  .lectern-sidebar,
+  .lectern-name {
+    display: none;
+  }
+
+  .lectern .lectern-choose {
+    display: inline-flex;
+  }
+}
+
+@media (max-width: 48rem) {
+  .lectern .lectern-chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .lectern-chips > * {
+    flex: none;
+  }
+
+  .lectern .lectern-row {
+    gap: 0.5rem;
+    font-size: 0.71875rem;
+  }
+}
+
+.lectern-search {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.lectern-search-row,
+.lectern-bar,
+.lectern-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.lectern-search-row {
+  gap: 0.5rem;
+  align-items: flex-start;
+}
+
+.lectern-search-input {
+  flex: 1 1 14rem;
+}
+
+.lectern-options {
+  display: flex;
+  gap: 0.125rem;
+}
+
+.lectern-option {
+  width: 1.75rem;
+  height: 1.5rem;
+  border-radius: 0.25rem;
+  font: 600 0.75rem var(--mantine-font-family-monospace);
+  color: var(--lectern-muted);
+  cursor: pointer;
+}
+
+.lectern-option:hover {
+  background: var(--lectern-hover);
+}
+
+.lectern-option[aria-pressed='true'] {
+  color: var(--mantine-color-blue-text);
+  background: var(--lectern-selected);
+}
+
+.lectern-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  height: 1.625rem;
+  padding: 0 0.625rem;
+  border: 1px solid var(--lectern-border);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--lectern-text);
+  cursor: pointer;
+}
+
+.lectern-chip:hover {
+  background: var(--lectern-hover);
+}
+
+.lectern-chip-error {
+  color: var(--lectern-error);
+}
+
+.lectern-chip-warn {
+  color: var(--lectern-warn);
+}
+
+.lectern-chip-info {
+  color: var(--lectern-info);
+}
+
+.lectern-chip[aria-pressed='true'] {
+  border-color: currentcolor;
+  background: color-mix(in srgb, currentcolor 16%, transparent);
+}
+
+.lectern-count {
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+
+.lectern-separator {
+  width: 1px;
+  height: 1rem;
+  background: var(--lectern-border);
+}
+
+.lectern-player {
+  width: 9.5rem;
+}
+
+.lectern-name {
+  margin-right: 0.375rem;
+  font-size: 0.9375rem;
+}
+
+.lectern-spacer {
+  flex: 1;
+}
+
+.lectern-live {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--mantine-color-green-6);
+  animation: lectern-pulse 2s ease-in-out infinite;
+}
+
+@keyframes lectern-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lectern-live {
+    animation: none;
+  }
+}
+
+/* List of logs */
+
+.lectern-files {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: 0.5rem;
+}
+
+.lectern-files > :first-child {
+  flex: none;
+}
+
+.lectern-files-list {
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.lectern-day {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 0.5rem 0.5rem 0.25rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--lectern-muted);
+  background: var(--mantine-color-body);
+}
+
+.lectern-file {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.375rem 0.5rem;
+  border-radius: 0.375rem;
+  font-size: 0.8125rem;
+  text-align: left;
+  color: var(--lectern-text);
+  cursor: pointer;
+}
+
+.lectern-file svg {
+  color: var(--lectern-muted);
+}
+
+.lectern-file:hover {
+  background: var(--lectern-hover);
+}
+
+.lectern-file-selected,
+.lectern-file-selected:hover {
+  background: var(--lectern-selected);
+}
+
+.lectern-file svg.lectern-file-latest {
+  color: var(--mantine-color-green-6);
+}
+
+.lectern-file svg.lectern-file-crash {
+  color: var(--lectern-error);
+}
+
+.lectern-file-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lectern-file-info {
+  font-size: 0.6875rem;
+  font-weight: 400;
+  color: var(--lectern-muted);
+  white-space: nowrap;
+}
+
+/* Log */
+
+.lectern-viewer,
+.lectern-results,
+.lectern-problems,
+.lectern-notice {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  border: 1px solid var(--lectern-border);
+  border-radius: 0.5rem;
+  background: var(--lectern-surface);
+  overflow: hidden;
+}
+
+.lectern-notice {
+  display: grid;
+  place-items: center;
+}
+
+.lectern-scroll {
+  height: 100%;
+  overflow: auto;
+  overflow-anchor: none;
+  scrollbar-width: thin;
+}
+
+.lectern-scroll:focus-visible {
+  outline: 2px solid var(--mantine-color-blue-filled);
+  outline-offset: -2px;
+}
+
+.lectern-rows {
+  position: absolute;
+  top: 0;
+  left: 0;
+  min-width: 100%;
+}
+
+.lectern-row {
+  position: relative;
+  display: flex;
+  gap: 0.75rem;
+  min-width: max-content;
+  padding: 1px 0.75rem 1px 0;
+  border-left: 3px solid transparent;
+  font: 0.78125rem / 1.25rem var(--mantine-font-family-monospace);
+}
+
+.lectern-row-wrap {
+  min-width: 0;
+}
+
+.lectern-row:hover {
+  background: var(--lectern-hover);
+}
+
+.lectern-row-error {
+  border-left-color: var(--lectern-error);
+  background: color-mix(in srgb, var(--lectern-error) 9%, transparent);
+}
+
+.lectern-row-warn {
+  border-left-color: var(--lectern-warn);
+  background: color-mix(in srgb, var(--lectern-warn) 7%, transparent);
+}
+
+.lectern-row-error .lectern-message {
+  color: var(--lectern-error);
+}
+
+.lectern-row-warn .lectern-message {
+  color: var(--lectern-warn);
+}
+
+.lectern-row-debug .lectern-message {
+  color: var(--lectern-muted);
+}
+
+.lectern-row-section .lectern-message {
+  font-weight: 700;
+  color: var(--lectern-info);
+}
+
+.lectern-row-join .lectern-event {
+  color: var(--lectern-green);
+}
+
+.lectern-row-leave .lectern-event,
+.lectern-row-death .lectern-event {
+  color: var(--lectern-red);
+}
+
+.lectern-row-advancement .lectern-event {
+  color: var(--lectern-gold);
+}
+
+.lectern-row-chat .lectern-event,
+.lectern-row-command .lectern-event {
+  color: var(--lectern-info);
+}
+
+.lectern-row-selected,
+.lectern-row-selected:hover {
+  background: var(--lectern-selected);
+}
+
+.lectern-line {
+  flex: none;
+  align-self: flex-start;
+  min-width: calc(var(--lectern-line-width, 4ch) + 1rem);
+  padding-left: 0.5rem;
+  text-align: right;
+  color: var(--lectern-muted);
+  opacity: 0.75;
+  cursor: pointer;
+  user-select: none;
+}
+
+.lectern-line:hover {
+  color: var(--mantine-color-blue-text);
+  text-decoration: underline;
+  opacity: 1;
+}
+
+.lectern-time {
+  flex: none;
+  color: var(--lectern-muted);
+}
+
+.lectern-body {
+  flex: 1;
+  min-width: 0;
+  white-space: pre;
+}
+
+.lectern-row-wrap .lectern-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.lectern-event {
+  width: 0.875rem;
+  margin-right: 0.5rem;
+  font-size: 0.6875rem;
+}
+
+.lectern-source {
+  margin-right: 0.5rem;
+  color: var(--lectern-dark-aqua);
+}
+
+.lectern-source::before {
+  content: '[';
+}
+
+.lectern-source::after {
+  content: ']';
+}
+
+.lectern-toggle {
+  margin-left: 0.5rem;
+  padding: 0 0.375rem;
+  border-radius: 0.25rem;
+  font: 0.6875rem / 1.125rem var(--mantine-font-family);
+  color: var(--lectern-muted);
+  background: var(--lectern-hover);
+  cursor: pointer;
+}
+
+.lectern-toggle:hover {
+  color: var(--lectern-text);
+}
+
+.lectern-trace {
+  margin: 0.125rem 0 0.25rem;
+  padding-left: 0.75rem;
+  border-left: 1px solid var(--lectern-border);
+}
+
+.lectern-frame {
+  color: var(--lectern-muted);
+  word-break: break-all;
+}
+
+.lectern-mark {
+  border-radius: 2px;
+  color: #111;
+  background: var(--lectern-mark);
+}
+
+.lectern .lectern-copy {
+  position: absolute;
+  top: 1px;
+  right: 0.5rem;
+  opacity: 0;
+}
+
+.lectern .lectern-row:hover .lectern-copy,
+.lectern .lectern-copy:focus-visible {
+  opacity: 1;
+}
+
+.lectern .lectern-jump {
+  position: absolute;
+  right: 1.25rem;
+  bottom: 1rem;
+  box-shadow: var(--mantine-shadow-md);
+}
+
+.lectern-hint {
+  padding: 0.25rem 0.75rem;
+  font-size: 0.75rem;
+  color: var(--lectern-muted);
+}
+
+/* Search in all logs */
+
+.lectern-results {
+  display: flex;
+  flex-direction: column;
+}
+
+.lectern-results-status {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--lectern-border);
+  font-size: 0.75rem;
+  color: var(--lectern-muted);
+}
+
+.lectern-progress {
+  flex: 1;
+}
+
+.lectern-results-list {
+  flex: 1;
+  min-height: 0;
+}
+
+.lectern-result-file {
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.375rem 0.75rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  background: var(--mantine-color-body);
+  border-block: 1px solid var(--lectern-border);
+}
+
+/* Problems and crashes */
+
+.lectern-problems {
+  overflow-y: auto;
+}
+
+.lectern-problem {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.75rem;
+  border-bottom: 1px solid var(--lectern-border);
+}
+
+.lectern-crash {
+  border: 1px solid var(--lectern-border);
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, var(--lectern-error) 9%, transparent);
+}
+
+.lectern-problem-icon {
+  margin-top: 0.1875rem;
+}
+
+.lectern-problem-error .lectern-problem-icon {
+  color: var(--lectern-error);
+}
+
+.lectern-problem-warn .lectern-problem-icon {
+  color: var(--lectern-warn);
+}
+
+.lectern-problem-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.lectern-problem-message,
+.lectern-problem-exception {
+  font: 0.8125rem / 1.25rem var(--mantine-font-family-monospace);
+  overflow-wrap: anywhere;
+}
+
+.lectern-problem-exception {
+  color: var(--lectern-muted);
+}
+
+.lectern-problem-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.75rem;
+  margin-top: 0.375rem;
+  font-size: 0.75rem;
+  color: var(--lectern-muted);
+}
+
+.lectern-problem-info:empty {
+  display: none;
+}

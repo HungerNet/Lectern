@@ -6,21 +6,74 @@ on:
       - main
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency: release
 
 jobs:
-  release:
+  check:
+    name: Compile and test in the oldest supported panel
     runs-on: ubuntu-latest
+    env:
+      SQLX_OFFLINE: 'true'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+
+    steps:
+      - name: Checkout the panel
+        uses: actions/checkout@v4
+        with:
+          repository: calagopus/panel
+          ref: release-1.2.11
+
+      - name: Checkout the extension
+        uses: actions/checkout@v4
+        with:
+          path: extension
+
+      - name: Install the extension
+        run: |
+          target=backend-extensions/dev_hungernet_lectern
+          cp -r extension/backend "$target"
+          cp -r extension/Metadata.toml extension/frontend "$target"
+          ln -s "../../$target/frontend" frontend/extensions/dev_hungernet_lectern
+
+      - name: Test the backend
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          rustfmt +stable --check --edition 2024 extension/backend/src/lib.rs
+          mkdir -p frontend/dist/translations
+          echo "Dummy file" > frontend/dist/index.html
+          echo "{}" > frontend/dist/translations/en.json
+          cargo +stable test -p dev_hungernet_lectern
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Check the frontend
+        working-directory: frontend
+        run: |
+          npm install --global pnpm@11
+          pnpm install --no-frozen-lockfile
+          pnpm build:translations
+          pnpm typecheck
+          pnpm exec oxlint --deny-warnings extensions/dev_hungernet_lectern/src
+          pnpm exec oxfmt --check extensions/dev_hungernet_lectern/src
+
+      - name: Test the frontend
+        working-directory: extension
+        run: node --test 'tests/*.test.ts'
+
+  release:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Install yq
-        run: |
-          curl -sL https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 \
-            -o /usr/local/bin/yq
-          chmod +x /usr/local/bin/yq
 
       - name: Read release setting
         run: |
@@ -29,16 +82,6 @@ jobs:
       - name: Stop if run=false
         if: ${{ env.RUN == 'false' }}
         run: echo "run=false → skipping release."
-
-      - name: Set up Node.js
-        if: ${{ env.RUN == 'true' }}
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Test
-        if: ${{ env.RUN == 'true' }}
-        run: node --test 'tests/*.test.ts'
 
       - name: Bump build version
         if: ${{ env.RUN == 'true' }}

@@ -1,5 +1,5 @@
 run: true
-version: '1.0-alpha.3'
+version: '1.0-alpha.4'
 description: |
   - Changing lines never loses what the server writes meanwhile, and never leaves a log cut off if the node or the connection fails
   - Logs of plugins, such as `logs/chat.log`, can no longer be changed or deleted while the server runs

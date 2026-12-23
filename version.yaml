@@ -1,7 +1,9 @@
 run: true
 version: '1.0-alpha.3'
 description: |
-  - Edit and delete single lines, with the new permission `logs.edit`. Works in compressed logs too, and Undo brings the old lines back.
-  - Select lines by dragging over their numbers, with Ctrl and Shift, or by tapping on a phone. Copy, edit, or delete them together.
-  - Select all matches of a search in a log, for example to delete them
-  - A button with all actions for a line, next to the one that copies it
+  - Changing lines never loses what the server writes meanwhile, and never leaves a log cut off if the node or the connection fails
+  - Logs of plugins, such as `logs/chat.log`, can no longer be changed or deleted while the server runs
+  - A regular expression that takes too long no longer freezes the page
+  - Slow downloads and long searches of one user no longer hold up others
+  - Changes to the settings are written to the admin activity log
+  - Requires Calagopus 1.2.11, because the page with server permissions crashed on 1.2.10

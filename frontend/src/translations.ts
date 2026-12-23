@@ -131,6 +131,7 @@ export default defineTranslations({
       caseSensitive: 'Match upper and lower case',
       regex: 'Use a regular expression',
       invalidRegex: 'This is not a valid regular expression yet',
+      slowRegex: 'This regular expression takes too long in this browser. Try a simpler one.',
       clear: 'Clear filters',
       clearQuery: 'Clear the search',
       player: 'Any player',

@@ -21,8 +21,17 @@ export const crashTimeOf = (file: LogFile) =>
         .join(':') ?? null)
     : null;
 
-/** Whether a running server writes to this log, which must not be deleted until it stops. */
-export const isWrittenTo = (file: LogFile) => file.kind === 'latest' || file.name === 'debug.log';
+const DAY = 24 * 60 * 60 * 1000;
+
+/**
+ * Whether a running server may write to this log, which must not be deleted until it stops. Mirrors
+ * `LogPath::is_written_to` in the backend.
+ */
+export const isWrittenTo = (file: LogFile, now = Date.now()) =>
+  file.kind === 'latest' ||
+  (file.path.startsWith('logs/') &&
+    !file.name.endsWith('.gz') &&
+    (file.date === null || Math.floor(now / DAY) - Date.parse(file.date) / DAY < 2));
 
 export const dateOf = (file: LogFile) => file.date ?? toDateKey(new Date(file.modified));
 

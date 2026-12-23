@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseCrash } from '../frontend/src/lib/crash.ts';
 import { timeRange, toText } from '../frontend/src/lib/entry.ts';
+import { ExpressionChecker, type ExpressionJob, runExpression } from '../frontend/src/lib/expression.ts';
 import { compileQuery, filterEntries, findInTrace, summarize, validFilter } from '../frontend/src/lib/filter.ts';
-import { groupFiles } from '../frontend/src/lib/groups.ts';
+import { groupFiles, isWrittenTo } from '../frontend/src/lib/groups.ts';
 import { findProblems, toQuery } from '../frontend/src/lib/problems.ts';
 import { countLines, hideEscapes, isBlock, isTooMuch, linesBetween, showEscapes, toRefs } from '../frontend/src/lib/lines.ts';
 import { addRange, toggle, toggleGroup } from '../frontend/src/lib/selection.ts';
@@ -40,6 +41,57 @@ test('filters like the backend', () => {
   assert.deepEqual(search({ player: 'Steve', events: ['chat'] }), [2]);
   assert.deepEqual(search({ levels: ['error'] }), [4]);
   assert.equal(compileQuery({ ...EMPTY_FILTER, query: '(', regex: true }), undefined);
+});
+
+test('tries out expressions without waiting for slow ones', async () => {
+  const jobs: ExpressionJob[] = [];
+  let ended = 0;
+  let isStuck = false;
+  const startWorker = () => {
+    const worker: Pick<Worker, 'postMessage' | 'terminate' | 'onmessage' | 'onerror'> = {
+      onmessage: null,
+      onerror: null,
+      terminate: () => ended++,
+      postMessage: (job: ExpressionJob) => {
+        jobs.push(job);
+        if (!isStuck) queueMicrotask(() => send(runExpression(job)));
+      },
+    };
+    const send = (data: unknown) => worker.onmessage?.call(worker as Worker, { data } as MessageEvent);
+    queueMicrotask(() => send('ready'));
+    return worker;
+  };
+  let changed = () => {};
+  const next = () => new Promise<void>((resolve) => (changed = resolve));
+  const checker = new ExpressionChecker(startWorker, () => changed(), 20);
+  const matching = () => linesOf(entries.filter((entry) => checker.matchOf(entry)));
+
+  const [first, ...others] = entries;
+  checker.check(/disk|steve/gi, others);
+  assert.equal(checker.matchOf(others[0]), undefined);
+  await next();
+  assert.deepEqual(matching(), [2, 3, 4]);
+
+  // Only what is new is looked at again.
+  checker.check(/disk|steve/gi, entries);
+  await next();
+  assert.deepEqual(matching(), [1, 2, 3, 4]);
+  assert.deepEqual(jobs[1].texts, [[first.message]]);
+  checker.check(/disk|steve/gi, entries);
+  assert.equal(jobs.length, 2);
+
+  isStuck = true;
+  checker.check(/(a+)+$/g, entries);
+  await next();
+  assert.equal(checker.isTooSlow, true);
+  assert.equal(ended, 1);
+
+  isStuck = false;
+  checker.check(/hi/g, entries);
+  await next();
+  assert.equal(checker.isTooSlow, false);
+  assert.deepEqual(matching(), [2, 3]);
+  assert.deepEqual(linesOf(filterEntries(entries, { ...EMPTY_FILTER, query: 'x' }, (entry) => entry.line < 3)), [1, 2]);
 });
 
 test('ignores an expression that is not finished', () => {
@@ -176,6 +228,22 @@ test('groups files by day', () => {
       ['debug', ['d']],
     ],
   );
+});
+
+test('knows which logs a running server may write to', () => {
+  const now = Date.parse('2026-12-05T12:00:00Z');
+  const inUse = (path: string, date: string | null, kind: LogFile['kind'] = 'archive') =>
+    isWrittenTo({ path, name: path.replace(/^.*\//, ''), kind, date, index: 0, size: 1, modified: '' }, now);
+
+  assert.equal(inUse('logs/latest.log', null, 'latest'), true);
+  assert.equal(inUse('proxy.log.0', null, 'latest'), true);
+  assert.equal(inUse('logs/debug.log', null, 'debug'), true);
+  assert.equal(inUse('logs/chat.log', null), true);
+  assert.equal(inUse('logs/chat-2026-12-04.log', '2026-12-04'), true);
+  assert.equal(inUse('logs/2026-12-03-1.log', '2026-12-03'), false);
+  assert.equal(inUse('logs/2026-12-05-1.log.gz', '2026-12-05'), false);
+  assert.equal(inUse('proxy.log.1', null), false);
+  assert.equal(inUse('crash-reports/crash-1.txt', null, 'crash'), false);
 });
 
 test('keeps the page state in the URL', () => {

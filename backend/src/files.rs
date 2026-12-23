@@ -91,15 +91,32 @@ impl LogPath {
     }
 
     pub fn path(&self) -> String {
-        format!("{}/{}", self.directory.trim_matches('/'), self.name)
-            .trim_start_matches('/')
-            .to_owned()
+        self.sibling(&self.name)
     }
 
-    /// Whether a running server writes to this log. It would go on writing to a deleted log, so
-    /// everything up to its next start would be lost.
-    pub fn is_written_to(&self) -> bool {
-        self.kind == LogKind::Latest || self.name == "debug.log"
+    /// Whether a running server may write to this log. It would go on writing to a log that was
+    /// deleted or replaced, so everything up to its next start would be lost.
+    ///
+    /// Plugins name their logs as they like, so only a compressed log or the date of an earlier
+    /// day shows that a log is finished. The server may be up to a day behind or ahead of `today`.
+    pub fn is_written_to(&self, today: NaiveDate) -> bool {
+        match self.directory {
+            LOGS_DIRECTORY => {
+                !self.name.ends_with(".gz")
+                    && self
+                        .date()
+                        .0
+                        .is_none_or(|date| today.signed_duration_since(date).num_days() < 2)
+            }
+            _ => self.kind == LogKind::Latest,
+        }
+    }
+
+    /// The path of another file in the same directory.
+    pub fn sibling(&self, name: &str) -> String {
+        format!("{}/{name}", self.directory.trim_matches('/'))
+            .trim_start_matches('/')
+            .to_owned()
     }
 
     /// The date and sequence number log4j puts in the name of a rotated log.
@@ -141,11 +158,16 @@ mod tests {
 
     #[test]
     fn knows_which_logs_are_in_use() {
-        let is_written_to = |path| LogPath::parse(path).unwrap().is_written_to();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        let is_written_to = |path| LogPath::parse(path).unwrap().is_written_to(today);
 
         for path in [
             "logs/latest.log",
             "logs/debug.log",
+            "logs/chat.log",
+            "logs/chat-2026-12-04.log",
+            "logs/2026-12-05-1.log",
+            "logs/2026-12-06.log",
             "server.log",
             "proxy.log.0",
         ] {
@@ -153,8 +175,10 @@ mod tests {
         }
         for path in [
             "logs/2026-12-01-3.log.gz",
+            "logs/2026-12-05-1.log.gz",
+            "logs/2026-12-03-1.log",
             "logs/debug-1.log.gz",
-            "crash-reports/crash-2026-12-01_10.11.12-server.txt",
+            "crash-reports/crash-2026-12-05_10.11.12-server.txt",
             "proxy.log.1",
         ] {
             assert!(!is_written_to(path), "{path}");
@@ -193,5 +217,6 @@ mod tests {
         let crash = LogPath::parse("crash-reports/crash-2026-12-01_10.11.12-server.txt").unwrap();
         assert_eq!(crash.date(), (NaiveDate::from_ymd_opt(2026, 12, 1), 0));
         assert_eq!(LogPath::parse("proxy.log.0").unwrap().path(), "proxy.log.0");
+        assert_eq!(archive.sibling("x"), "logs/x");
     }
 }

@@ -18,6 +18,7 @@ mod archive;
 mod edit;
 mod events;
 mod files;
+mod limits;
 mod mask;
 mod parser;
 mod reader;

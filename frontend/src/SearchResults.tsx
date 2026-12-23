@@ -15,7 +15,8 @@ interface Props extends Omit<RowActions, 'onLine' | 'linkOf' | 'selection' | 'in
   files: LogFile[];
   /** How many logs are searched because they are selected, or 0 to search all of them. */
   selected: number;
-  pattern?: RegExp | null;
+  /** What to mark in an entry. */
+  patternFor: (entry: Entry) => RegExp | null | undefined;
   wrap: boolean;
   /** How far the results were scrolled when the user left them, to return there. */
   place: number | null;
@@ -34,7 +35,7 @@ export default function SearchResults({
   search,
   files,
   selected,
-  pattern,
+  patternFor,
   wrap,
   place,
   currentPlace,
@@ -119,7 +120,7 @@ export default function SearchResults({
                     key={key}
                     {...actions}
                     entry={entry}
-                    pattern={pattern}
+                    pattern={patternFor(entry)}
                     wrap={wrap}
                     filtered
                     expanded={toggled.has(key)}

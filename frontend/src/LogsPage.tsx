@@ -66,6 +66,7 @@ import SearchBar from './SearchBar.tsx';
 import SearchResults from './SearchResults.tsx';
 import SelectionActions from './SelectionActions.tsx';
 import translations from './translations.ts';
+import { useExpression } from './useExpression.ts';
 import { type Change, useLineChanges } from './useLineMenu.ts';
 import { useLineSelection } from './useLineSelection.ts';
 import { useLog } from './useLog.ts';
@@ -166,8 +167,24 @@ function Logs({ server }: { server: string }) {
   const problems = useMemo(() => findProblems(counted.entries), [counted]);
   const shownFilter: Filter = useMemo(() => JSON.parse(filterKey), [filterKey]);
   const pattern = useMemo(() => compileQuery(shownFilter), [shownFilter]);
-  const shown = useMemo(() => filterEntries(entries, shownFilter), [entries, shownFilter]);
-  const filtered = isFiltering(shownFilter);
+  // A linked expression could hang the page, so it is tried out elsewhere first.
+  const searched = useMemo(
+    () => (scope === 'all' ? search.results.flatMap((result) => result.matches) : entries),
+    [scope, search.results, entries],
+  );
+  const expression = useExpression(shownFilter.regex && pattern ? pattern : null, searched);
+  const patternFor = (entry: Entry) => (shownFilter.regex && expression.matchOf(entry) === undefined ? null : pattern);
+  const shown = useMemo(
+    () =>
+      !shownFilter.regex || !pattern
+        ? filterEntries(entries, shownFilter)
+        : expression.tooSlow
+          ? filterEntries(entries, { ...shownFilter, query: '' })
+          : filterEntries(entries, shownFilter, (entry) => expression.matchOf(entry) === true),
+    [entries, shownFilter, expression],
+  );
+  const isChecking = expression.running && shown.length === 0;
+  const filtered = isFiltering(expression.tooSlow ? { ...shownFilter, query: '' } : shownFilter);
   const range = useMemo(() => timeRange(entries), [entries]);
   // Line numbers mean something else once the log was loaded again.
   const lines = useLineSelection(shown, [path, log.load, filterKey, scope, view].join('\n'));
@@ -263,7 +280,7 @@ function Logs({ server }: { server: string }) {
   });
 
   const askToDelete = (files: LogFile[]) => {
-    const inUse = !isOffline && files.every(isWrittenTo);
+    const inUse = !isOffline && files.every((file) => isWrittenTo(file));
     if (canDelete && files.length > 0 && !inUse) setDeleting({ files, opened: true });
   };
   const onDeleted = (paths: string[]) => {
@@ -479,6 +496,7 @@ function Logs({ server }: { server: string }) {
           hasChips={scope === 'all' || !isCrash}
           onScope={(scope) => update({ scope, line: null, view: 'log' })}
           onFilter={setFilter}
+          tooSlow={expression.tooSlow}
         />
 
         <div className='lectern-bar'>
@@ -539,7 +557,7 @@ function Logs({ server }: { server: string }) {
                   ]}
                 />
               )}
-              {filtered && view === 'log' && (
+              {filtered && !isChecking && view === 'log' && (
                 <span className='lectern-found' role='status'>
                   {tItem('match', shown.length)}
                 </span>
@@ -674,7 +692,7 @@ function Logs({ server }: { server: string }) {
             onMenu={openMenu}
             isInUse={isInUse}
             onChange={changeLines}
-            pattern={pattern}
+            patternFor={patternFor}
             wrap={wrap}
             place={place}
             currentPlace={currentPlace}
@@ -700,7 +718,7 @@ function Logs({ server }: { server: string }) {
           <div className='lectern-notice'>
             <ErrorState error={log.error} onRetry={log.reload} />
           </div>
-        ) : log.loading || (view === 'problems' && !isCounted) ? (
+        ) : log.loading || (view === 'problems' && !isCounted) || isChecking ? (
           <div className='lectern-notice'>
             <Spinner.Centered />
           </div>
@@ -745,7 +763,7 @@ function Logs({ server }: { server: string }) {
                 key={`${path}\n${filtered}`}
                 {...rowActions}
                 entries={shown}
-                pattern={pattern}
+                pattern={expression.tooSlow ? null : pattern}
                 wrap={wrap}
                 filtered={filtered}
                 follow={isLive}

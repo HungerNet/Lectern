@@ -28,7 +28,7 @@ pub fn pack<R: Read>(
         archive.start_file(entry_name(&log, &mut names), options)?;
         std::io::copy(&mut contents, &mut archive)?;
     }
-    archive.finish()?;
+    archive.finish()?.flush()?;
 
     Ok(())
 }

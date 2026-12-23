@@ -64,7 +64,7 @@ export function useLogMenu({
   const canDelete = useServerCan('logs.delete');
 
   const deleteItem = (label: string, files: LogFile[]): ContextMenuItem => {
-    const inUse = running && files.every(isWrittenTo);
+    const inUse = running && files.every((file) => isWrittenTo(file));
 
     return {
       type: 'action',

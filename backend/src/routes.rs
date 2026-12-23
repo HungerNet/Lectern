@@ -3,7 +3,9 @@ use crate::{
     PERMISSION_READ, PERMISSION_READ_IPS, archive,
     edit::{self, LineRange, Undo},
     files::{DIRECTORIES, LogKind, LogPath},
-    is_available, mask,
+    is_available,
+    limits::{PerUser, TimedWriter},
+    mask,
     parser::{self, Assembler, Entry},
     reader::{self, Anchor, Line, LineReader},
     search::{self, FileMatches, Matcher, SearchFilter},
@@ -20,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use shared::{
     ApiError, GetState, State,
     models::{
+        admin_activity::GetAdminActivityLogger,
         server::{GetServer, GetServerActivityLogger, Server},
         user::{GetPermissionManager, PermissionManager},
     },
@@ -55,8 +58,11 @@ const MAX_START_BYTES: u64 = 16 * 1024;
 /// The most logs that are downloaded or deleted at once.
 const MAX_SELECTED: usize = 1_000;
 
-/// Bounds how many archives are packed at once across the whole panel.
-static ARCHIVE_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+/// Bounds how many archives are packed at once across the whole panel, and by one user.
+static ARCHIVE_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+static USER_ARCHIVES: PerUser = PerUser::new(2);
+/// How long a browser may take for each `BUFFER_BYTES` of an archive.
+const ARCHIVE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The largest log whose lines can be changed, because all of it is held in memory.
 const MAX_EDIT_BYTES: usize = 64 * 1024 * 1024;
@@ -71,6 +77,8 @@ static EDIT_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(
 
 /// Bounds how many logs are searched or opened for their start at once across the whole panel.
 static SEARCH_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+/// The same for one user, so that others can always search too.
+static USER_SEARCHES: PerUser = PerUser::new(4);
 
 pub fn server_router(router: OpenApiRouter<State>) -> OpenApiRouter<State> {
     router
@@ -151,24 +159,47 @@ impl LogAccess {
         Ok(logs)
     }
 
-    async fn size(&self, log: &LogPath) -> Result<u64, ApiResponse> {
+    /// Looks up files in the directory of a log. Those that do not exist are left out.
+    async fn stat(
+        &self,
+        log: &LogPath,
+        names: &[&str],
+    ) -> Result<HashMap<String, Stamp>, ApiResponse> {
         let stat = self
             .client
             .post_servers_server_files_stat(
                 self.server.uuid,
                 &wings_api::servers_server_files_stat::post::RequestBody {
                     root: log.directory.into(),
-                    files: vec![log.name.as_str().into()],
+                    files: names.iter().map(|name| (*name).into()).collect(),
                 },
             )
             .await
             .map_err(wings_error)?;
 
-        stat.entries
-            .first()
+        Ok(stat
+            .entries
+            .into_iter()
             .filter(|entry| entry.file)
-            .map(|entry| entry.size)
+            .map(|entry| {
+                let stamp = Stamp {
+                    size: entry.size,
+                    modified: entry.modified,
+                };
+                (entry.name.into(), stamp)
+            })
+            .collect())
+    }
+
+    async fn stamp(&self, log: &LogPath) -> Result<Stamp, ApiResponse> {
+        self.stat(log, &[&log.name])
+            .await?
+            .remove(&log.name)
             .ok_or_else(|| not_found("log not found"))
+    }
+
+    async fn size(&self, log: &LogPath) -> Result<u64, ApiResponse> {
+        Ok(self.stamp(log).await?.size)
     }
 
     /// Opens a log. Wings decompresses it on the way.
@@ -194,7 +225,8 @@ impl LogAccess {
 
     /// The server goes on writing where it was, whatever happens to its log meanwhile.
     async fn check_not_in_use(&self, logs: &[LogPath]) -> Result<(), ApiResponse> {
-        if !logs.iter().any(LogPath::is_written_to) {
+        let today = chrono::Utc::now().date_naive();
+        if !logs.iter().any(|log| log.is_written_to(today)) {
             return Ok(());
         }
 
@@ -210,10 +242,11 @@ impl LogAccess {
         Ok(())
     }
 
-    async fn read_whole(&self, log: &LogPath) -> Result<Vec<u8>, ApiResponse> {
-        let content = in_time(async {
+    /// Reads a log to change it, and what it looked like before that.
+    async fn read_whole(&self, log: &LogPath) -> Result<(Stamp, Vec<u8>), ApiResponse> {
+        let (stamp, content) = in_time(async {
             // Also makes sure that this is a file and not a link to one.
-            self.size(log).await?;
+            let stamp = self.stamp(log).await?;
             let mut content = Vec::new();
             self.open(log)
                 .await
@@ -222,7 +255,7 @@ impl LogAccess {
                 .read_to_end(&mut content)
                 .await
                 .map_err(anyhow::Error::from)?;
-            Ok(content)
+            Ok((stamp, content))
         })
         .await?;
         if content.len() > MAX_EDIT_BYTES {
@@ -231,13 +264,93 @@ impl LogAccess {
             ));
         }
 
-        Ok(content)
+        Ok((stamp, content))
     }
 
+    /// Creates a file next to a log.
     async fn write(
         &self,
         log: &LogPath,
+        name: &str,
         user: uuid::Uuid,
+        content: Vec<u8>,
+    ) -> Result<(), ApiResponse> {
+        in_time(async {
+            self.client
+                .post_servers_server_files_write(
+                    self.server.uuid,
+                    AsyncRequestReader::new(std::io::Cursor::new(content)),
+                    &wings_api::servers_server_files_write::post::Query {
+                        file: Some(log.sibling(name).into()),
+                        user: Some(user),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(wings_error)?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Renames files in the directory of a log, in the given order. Wings leaves out those that do
+    /// not exist, and never renames onto a file that does.
+    async fn rename(&self, log: &LogPath, files: &[(&str, &str)]) -> Result<bool, ApiResponse> {
+        in_time(async {
+            let answer = self
+                .client
+                .put_servers_server_files_rename(
+                    self.server.uuid,
+                    &wings_api::servers_server_files_rename::put::RequestBody {
+                        root: log.directory.into(),
+                        files: files
+                            .iter()
+                            .map(|(from, to)| {
+                                wings_api::servers_server_files_rename::put::RequestBodyFiles {
+                                    from: (*from).into(),
+                                    to: (*to).into(),
+                                }
+                            })
+                            .collect(),
+                    },
+                )
+                .await
+                .map_err(wings_error)?;
+            Ok(answer.renamed == files.len() as u64)
+        })
+        .await
+    }
+
+    /// Removes files that this extension put next to a log.
+    async fn clean_up(&self, log: &LogPath, names: &[&str]) {
+        let result = in_time(async {
+            self.client
+                .post_servers_server_files_delete(
+                    self.server.uuid,
+                    &wings_api::servers_server_files_delete::post::RequestBody {
+                        root: log.directory.into(),
+                        files: names.iter().map(|name| (*name).into()).collect(),
+                    },
+                )
+                .await
+                .map_err(wings_error)
+        })
+        .await;
+        if result.is_err() {
+            tracing::warn!(
+                server = %self.server.uuid,
+                "failed to delete temporary files of a log: {names:?}"
+            );
+        }
+    }
+
+    /// Replaces a log, unless something was written to it since it was read. The new content is
+    /// complete before it takes the place of the old one, so the log is never cut off.
+    async fn replace(
+        &self,
+        log: &LogPath,
+        user: uuid::Uuid,
+        read: Stamp,
         content: Vec<u8>,
     ) -> Result<(), ApiResponse> {
         // Wings decompresses logs when it reads them, but writes what it gets.
@@ -254,46 +367,86 @@ impl LogAccess {
         } else {
             content
         };
+        let size = content.len() as u64;
 
-        in_time(async {
-            self.client
-                .post_servers_server_files_write(
-                    self.server.uuid,
-                    AsyncRequestReader::new(std::io::Cursor::new(content)),
-                    &wings_api::servers_server_files_write::post::Query {
-                        file: Some(log.path().into()),
-                        user: Some(user),
-                        ignored: self.server.subuser_ignored_files.clone(),
-                        ..Default::default()
-                    },
-                )
-                .await
-                .map_err(wings_error)?;
-            Ok(())
-        })
-        .await
-    }
+        let id = uuid::Uuid::new_v4().simple();
+        // Hidden names, which the list of logs leaves out.
+        let (new, old) = (format!(".lectern-{id}-new"), format!(".lectern-{id}-old"));
+        let (name, new, old) = (log.name.as_str(), new.as_str(), old.as_str());
 
-    /// Replaces the content of a log. Wings empties a log before it writes to it, so the old
-    /// content is put back if that fails.
-    async fn overwrite(
-        &self,
-        log: &LogPath,
-        user: uuid::Uuid,
-        old: Vec<u8>,
-        new: Vec<u8>,
-    ) -> Result<(), ApiResponse> {
-        let result = self.write(log, user, new).await;
-        if result.is_err() && self.write(log, user, old).await.is_err() {
-            tracing::error!(
-                server = %self.server.uuid,
-                file = log.path(),
-                "failed to change a log and to put its old content back"
-            );
+        let prepared = async {
+            self.write(log, new, user, content).await?;
+            in_time(async {
+                let files = self.stat(log, &[name, new]).await?;
+                if files.get(new).is_none_or(|new| new.size != size) {
+                    return Err(ApiResponse::error("the node could not store the log")
+                        .with_status(StatusCode::BAD_GATEWAY));
+                }
+                if files.get(name) != Some(&read) {
+                    return Err(conflict(LOG_HAS_CHANGED));
+                }
+                self.check_not_in_use(std::slice::from_ref(log)).await
+            })
+            .await
+        };
+        if let Err(error) = prepared.await {
+            self.clean_up(log, &[new]).await;
+            return Err(error);
         }
 
-        result
+        let swapped = self.rename(log, &[(name, old), (new, name)]).await;
+        // The answer may be missing although the files were renamed, so only they tell.
+        let files = in_time(self.stat(log, &[name, new, old]))
+            .await
+            .inspect_err(|_| self.report_leftovers(log, &[new, old]))?;
+        let moved = files.get(old);
+        let is_replaced = files.contains_key(name) && !files.contains_key(new);
+        if is_replaced && moved == Some(&read) {
+            self.clean_up(log, &[old]).await;
+            return Ok(());
+        }
+
+        // Something was written to the log until the last moment, or it was not replaced.
+        let has_changed = moved.is_some_and(|moved| *moved != read);
+        if moved.is_some() {
+            let back: &[_] = if is_replaced {
+                &[(name, new), (old, name)]
+            } else {
+                &[(old, name)]
+            };
+            if !self.rename(log, back).await.unwrap_or(false) {
+                self.report_leftovers(log, &[new, old]);
+                return Err(ApiResponse::error(format!(
+                    "the log could not be put back, its content is in {}",
+                    log.sibling(old)
+                ))
+                .with_status(StatusCode::BAD_GATEWAY));
+            }
+        }
+        self.clean_up(log, &[new]).await;
+
+        Err(match swapped {
+            _ if has_changed => conflict(LOG_HAS_CHANGED),
+            Err(error) => error,
+            Ok(_) => ApiResponse::error("the node could not replace the log")
+                .with_status(StatusCode::BAD_GATEWAY),
+        })
     }
+
+    fn report_leftovers(&self, log: &LogPath, names: &[&str]) {
+        tracing::error!(
+            server = %self.server.uuid,
+            file = log.path(),
+            "failed to replace a log, its content may be in one of {names:?}"
+        );
+    }
+}
+
+/// Tells whether a log was written to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Stamp {
+    size: u64,
+    modified: chrono::DateTime<chrono::Local>,
 }
 
 /// Keeps a node that hangs from blocking all other changes.
@@ -679,9 +832,10 @@ async fn read_starts(
         .map(|file| access.resolve(file))
         .collect::<Result<Vec<_>, _>>()?;
 
-    let access = &access;
+    let (access, searches) = (&access, &USER_SEARCHES.of(permissions.user_uuid()));
     let starts: Vec<Option<String>> = futures_util::stream::iter(logs)
         .map(|log| async move {
+            let _user_permit = searches.acquire().await;
             let _permit = SEARCH_PERMITS.acquire().await;
             let contents = access.open(&log).await.ok()?;
             let mut reader = LineReader::new(BufReader::new(contents), MAX_START_BYTES);
@@ -751,8 +905,10 @@ async fn search_files(
     }
 
     let (access, matcher) = (&access, &matcher);
+    let searches = &USER_SEARCHES.of(permissions.user_uuid());
     let results: Vec<FileMatches> = futures_util::stream::iter(logs)
         .map(|log| async move {
+            let _user_permit = searches.acquire().await;
             let _permit = SEARCH_PERMITS.acquire().await;
             let path = log.path();
 
@@ -841,6 +997,13 @@ async fn download_files(
     permissions.has_server_permission(PERMISSION_DOWNLOAD)?;
     let mut access = LogAccess::new(&state, &permissions, server).await?;
     let logs = access.resolve_selected(&payload.files)?;
+    let user_permit = USER_ARCHIVES
+        .of(permissions.user_uuid())
+        .try_acquire_owned()
+        .map_err(|_| {
+            ApiResponse::error("wait until your other downloads are finished")
+                .with_status(StatusCode::TOO_MANY_REQUESTS)
+        })?;
 
     // Once the archive is on its way, a log that is gone could only end it early.
     let stat = access
@@ -874,8 +1037,9 @@ async fn download_files(
     let (complete, completed) = tokio::sync::oneshot::channel();
 
     tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        let writer = SyncIoBridge::new_with_handle(writer, runtime.clone());
+        let _permits = (permit, user_permit);
+        let writer = TimedWriter::new(writer, runtime.clone(), ARCHIVE_TIMEOUT);
+        let writer = std::io::BufWriter::with_capacity(BUFFER_BYTES, writer);
         let packed = archive::pack(writer, logs, |log| {
             let contents = runtime.block_on(access.open(log))?;
             let contents: Box<dyn AsyncRead + Send + Unpin> = if access.mask_addresses {
@@ -1152,7 +1316,7 @@ async fn read_lines(
     check_ranges(&ranges)?;
 
     let _permit = EDIT_PERMITS.acquire().await;
-    let content = access.read_whole(&log).await?;
+    let (_, content) = access.read_whole(&log).await?;
     let spans = find_changed(&content, &ranges)?;
 
     let assembler = access.assembler(&log);
@@ -1287,12 +1451,12 @@ async fn edit_lines(
         undo: Option<String>,
     }
 
-    // A log must not stay empty because the user leaves while it is written.
+    // A change must not stop halfway because the user leaves meanwhile.
     tokio::spawn(async move {
         let _lock = lock_logs(&state, access.server.uuid).await?;
         let _permit = EDIT_PERMITS.acquire().await;
-        let content = access.read_whole(&log).await?;
         in_time(access.check_not_in_use(std::slice::from_ref(&log))).await?;
+        let (read, content) = access.read_whole(&log).await?;
 
         let spans = find_changed(&content, &payload.lines)?;
         let lines = raw_lines(&content, &spans);
@@ -1340,7 +1504,8 @@ async fn edit_lines(
             undo,
         };
         let undo = token.encrypt(&state).await?;
-        access.overwrite(&log, user, content, changed).await?;
+        drop(content);
+        access.replace(&log, user, read, changed).await?;
 
         activity_logger
             .log(
@@ -1386,14 +1551,15 @@ async fn undo_edit(
     tokio::spawn(async move {
         let _lock = lock_logs(&state, access.server.uuid).await?;
         let _permit = EDIT_PERMITS.acquire().await;
-        let changed = access.read_whole(&log).await?;
         in_time(access.check_not_in_use(std::slice::from_ref(&log))).await?;
+        let (read, changed) = access.read_whole(&log).await?;
 
         let content = token
             .undo
             .revert(&changed)
             .ok_or_else(|| conflict("the log has changed since, so this cannot be undone"))?;
-        access.overwrite(&log, user, changed, content).await?;
+        drop(changed);
+        access.replace(&log, user, read, content).await?;
 
         activity_logger
             .log(
@@ -1462,6 +1628,7 @@ async fn get_settings(state: GetState, permissions: GetPermissionManager) -> Api
 async fn update_settings(
     state: GetState,
     permissions: GetPermissionManager,
+    activity_logger: GetAdminActivityLogger,
     Json(mut settings): Json<LecternSettings>,
 ) -> ApiResponseResult {
     permissions.has_admin_permission("extensions.manage")?;
@@ -1476,6 +1643,9 @@ async fn update_settings(
     let mut current = state.settings.get_mut().await?;
     *current.get_mut_extension_settings::<LecternSettings>(PACKAGE_NAME)? = settings.clone();
     current.save().await?;
+    activity_logger
+        .log("lectern:settings.update", serde_json::json!(settings))
+        .await;
 
     ApiResponse::new_serialized(settings).ok()
 }

@@ -42,19 +42,21 @@ Files that are hidden from a subuser in their ignored files stay hidden here. To
 
 Deleted logs go to the trash of the server if it has one, and can be brought back with **Undo** or <kbd>Ctrl</kbd> + <kbd>Z</kbd> right after. Later, restoring them takes access to the trash in the file manager. Without a trash, or with **Delete permanently**, they are gone.
 
-The logs that a server is writing to, such as `latest.log`, can only be deleted while it is offline. Otherwise everything up to its next start would be lost.
+The logs that a server may be writing to can only be deleted while it is offline. Otherwise everything up to its next start would be lost. These are `latest.log`, `debug.log`, and all other logs in `logs/` that are neither compressed nor have the date of an earlier day in their name.
 
 ### Changing lines
 
 Changing or deleting lines rewrites the log on the server, compressed ones too. All other lines stay exactly as they are. **Undo** and <kbd>Ctrl</kbd> + <kbd>Z</kbd> bring the old lines back, as long as the page stays open and nothing else has changed the log since.
 
-A change is refused if the lines are no longer the ones that were shown, or if the server is writing to the log. Without `logs.read-ips`, lines with a hidden IP address can be deleted but not edited.
+The changed log is stored next to the old one before it takes its place, so a log is never cut off, even if the node or the connection fails.
 
-By default, Calagopus keeps earlier versions of changed files up to 1 MiB in its file history. To remove something from a log for good, keep in mind that it can still be found there by users with access to the files.
+A change is refused if the lines are no longer the ones that were shown, if anything was written to the log meanwhile, or if the server may be writing to it (see above). Without `logs.read-ips`, lines with a hidden IP address can be deleted but not edited.
+
+Changes do not show up in the file history of Calagopus, and earlier versions of the log are removed from it. Backups of the server still have the old lines.
 
 ### Activity
 
-Reading, searching, downloading, changing, deleting, and restoring logs is written to the activity log of the server. For changed lines, it names the log and the line numbers, but not what they said. Repeated reads and searches within ten minutes are written once.
+Reading, searching, downloading, changing, deleting, and restoring logs is written to the activity log of the server. For changed lines, it names the log and the line numbers, but not what they said. Repeated reads and searches within ten minutes are written once. Changes to the settings of the extension are written to the admin activity log.
 
 ## Where the page appears
 
@@ -65,13 +67,14 @@ If an egg configuration has its own order of server pages, add **Logs** to it. T
 ## Limits
 
 - Up to 8 MiB of a log are shown at a time, starting from its end. Opening a search result from an earlier part of a larger log loads the lines around it.
-- Up to 1,000 logs can be downloaded at a time.
+- Up to 1,000 logs can be downloaded at a time, and each user can have two of these downloads running.
 - Lines can be changed in logs with up to 64 MiB of text, and up to 1 MiB of text at a time.
+- A regular expression that takes the browser longer than five seconds is not used in the open log.
 - A search in all logs returns up to 100 matches per log and stops after about 1,000. Debug logs are left out because they repeat the other logs, unless they are selected.
 
 ## Install
 
-Download the `.c7s.zip` file from the latest release and install it in the extension manager of the panel, which needs the heavy image. Lectern requires Calagopus 1.2.10 or newer.
+Download the `.c7s.zip` file from the latest release and install it in the extension manager of the panel, which needs the heavy image. Lectern requires Calagopus 1.2.11 or newer.
 
 ## Development
 
@@ -85,4 +88,4 @@ node --test 'tests/*.test.ts'
 cargo test -p dev_hungernet_lectern
 ```
 
-Pushing to `main` increases the version in `version.yaml` and publishes a release. Set `run: false` there to push without a release.
+Pushing to `main` compiles and tests the extension in a panel, increases the version in `version.yaml`, and publishes a release. Set `run: false` there to push without a release.

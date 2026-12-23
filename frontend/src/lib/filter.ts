@@ -32,11 +32,14 @@ export const findInTrace = (entry: Entry, pattern: RegExp | null | undefined): s
     ? undefined
     : entry.trace?.find((line) => contains(pattern, line));
 
-/** Mirrors `Matcher::matches` in the backend, which searches the other logs. */
-export function filterEntries(entries: Entry[], filter: Filter): Entry[] {
+/**
+ * Mirrors `Matcher::matches` in the backend, which searches the other logs. With `matchesQuery`, the query
+ * itself is not looked at.
+ */
+export function filterEntries(entries: Entry[], filter: Filter, matchesQuery?: (entry: Entry) => boolean): Entry[] {
   if (!isFiltering(filter)) return entries;
 
-  const query = compileQuery(filter);
+  const query = matchesQuery ? null : compileQuery(filter);
   if (query === undefined) return [];
 
   const levels = new Set(filter.levels);
@@ -48,6 +51,7 @@ export function filterEntries(entries: Entry[], filter: Filter): Entry[] {
       (levels.size === 0 || (!!entry.level && levels.has(entry.level))) &&
       (events.size === 0 || (!!entry.event && events.has(entry.event))) &&
       (!player || entry.player === filter.player || player.test(entry.message)) &&
+      (!matchesQuery || matchesQuery(entry)) &&
       (!query ||
         contains(query, entry.message) ||
         (!!entry.source && contains(query, entry.source)) ||

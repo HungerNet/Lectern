@@ -48,6 +48,8 @@ interface Props {
   hasChips: boolean;
   onScope: (scope: Scope) => void;
   onFilter: (filter: Filter) => void;
+  /** Whether the regular expression takes too long to be used here. */
+  tooSlow: boolean;
 }
 
 const toggle = <T,>(values: T[], group: T[]) =>
@@ -55,7 +57,7 @@ const toggle = <T,>(values: T[], group: T[]) =>
     ? values.filter((value) => !group.includes(value))
     : [...new Set([...values, ...group])];
 
-export default function SearchBar({ scope, filter, selected, summary, hasChips, onScope, onFilter }: Props) {
+export default function SearchBar({ scope, filter, selected, summary, hasChips, onScope, onFilter, tooSlow }: Props) {
   const { t, tItem } = translations.useTranslations();
   const input = useRef<HTMLInputElement>(null);
   const sent = useRef(filter.query);
@@ -153,7 +155,9 @@ export default function SearchBar({ scope, filter, selected, summary, hasChips, 
           value={query}
           placeholder={placeholder}
           aria-label={placeholder}
-          error={compileQuery(filter) === undefined && t('search.invalidRegex', {})}
+          error={
+            compileQuery(filter) === undefined ? t('search.invalidRegex', {}) : tooSlow && t('search.slowRegex', {})
+          }
           leftSection={<FontAwesomeIcon icon={faMagnifyingGlass} />}
           rightSectionWidth={query ? 100 : 72}
           rightSection={
